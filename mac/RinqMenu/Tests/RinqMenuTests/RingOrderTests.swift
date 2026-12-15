@@ -111,21 +111,7 @@ final class PopoverLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(alert.height + 28, 558)
     }
 
-    func testAgentStripReservesItsSlot() {
-        let size = CGSize(width: 1440, height: 900)
-        let plain = PopoverLayout.make(ringCount: 4, visibleScreenSize: size)
-        let strip = PopoverLayout.make(
-            ringCount: 4, visibleScreenSize: size, showsAgentStrip: true
-        )
-
-        XCTAssertEqual(
-            strip.height,
-            plain.height + PopoverLayout.agentHeaderHeight + PopoverLayout.agentSessionRowHeight + 8
-        )
-        XCTAssertFalse(strip.scrolls)
-    }
-
-    func testAlertLayoutStaysIdenticalAfterDismissalUntilPopoverCloses() {
+    func testAlertLayoutReturnsToCompactAfterDismissal() {
         var state = PopoverAlertLayoutState(hasAlerts: true)
         let size = CGSize(width: 1440, height: 900)
         let before = PopoverLayout.make(
@@ -136,8 +122,8 @@ final class PopoverLayoutTests: XCTestCase {
             ringCount: 4, visibleScreenSize: size, hasAlerts: state.reservesAlertSpace
         )
 
-        XCTAssertTrue(state.reservesAlertSpace)
-        XCTAssertEqual(after, before)
+        XCTAssertFalse(state.reservesAlertSpace)
+        XCTAssertEqual(after.height, before.height - PopoverLayout.alertSlotHeight)
     }
 
     func testAlertSlotCanBeAddedWhilePopoverIsOpen() {
@@ -266,7 +252,7 @@ final class QuotaAlertTests: XCTestCase {
         XCTAssertEqual(result.active.first?.reason, .lowQuota)
     }
 
-    func testRapidUsageRequiresMoreThanTwentyPercentInThirtyMinutes() {
+    func testThirtyMinuteSpikeIsWarning() {
         var monitor = QuotaAlertMonitor(defaults: isolatedDefaults())
         let start = Date(timeIntervalSince1970: 1_000_000)
         _ = monitor.evaluate(rings: [ring("codex-5h", used: 10, window: 300)], now: start)
@@ -275,32 +261,124 @@ final class QuotaAlertTests: XCTestCase {
             now: start.addingTimeInterval(30 * 60)
         )
         XCTAssertEqual(result.active.first?.reason, .rapidUsage)
+        XCTAssertEqual(result.active.first?.level, .warning)
+        XCTAssertEqual(result.active.first?.windowMins, 30)
+        XCTAssertTrue(result.shouldPresent)
+    }
+
+    func testFiveMinuteSpikeIsExtreme() {
+        var monitor = QuotaAlertMonitor(defaults: isolatedDefaults())
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        _ = monitor.evaluate(rings: [ring("codex-5h", used: 10, window: 300)], now: start)
+        let result = monitor.evaluate(
+            rings: [ring("codex-5h", used: 17, window: 300)],
+            now: start.addingTimeInterval(5 * 60)
+        )
+        XCTAssertEqual(result.active.first?.reason, .rapidUsage)
+        XCTAssertEqual(result.active.first?.level, .extreme)
+        XCTAssertEqual(result.active.first?.windowMins, 5)
+        XCTAssertTrue(result.shouldPresent)
+    }
+
+    func testFifteenMinuteSpikeIsCritical() {
+        var monitor = QuotaAlertMonitor(defaults: isolatedDefaults())
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        _ = monitor.evaluate(rings: [ring("codex-5h", used: 10, window: 300)], now: start)
+        let result = monitor.evaluate(
+            rings: [ring("codex-5h", used: 23, window: 300)],
+            now: start.addingTimeInterval(15 * 60)
+        )
+        XCTAssertEqual(result.active.first?.reason, .rapidUsage)
+        XCTAssertEqual(result.active.first?.level, .critical)
+        XCTAssertEqual(result.active.first?.windowMins, 15)
         XCTAssertTrue(result.shouldPresent)
     }
 
     func testExistingAlertDoesNotPresentAgainUntilItResets() {
         var monitor = QuotaAlertMonitor(defaults: isolatedDefaults())
+        let start = Date(timeIntervalSince1970: 1_000_000)
         let ring = ring("codex-5h", used: 100, window: 300)
-        XCTAssertTrue(monitor.evaluate(rings: [ring]).shouldPresent)
-        XCTAssertFalse(monitor.evaluate(rings: [ring]).shouldPresent)
+        XCTAssertTrue(monitor.evaluate(rings: [ring], now: start).shouldPresent)
+        XCTAssertFalse(
+            monitor.evaluate(rings: [ring], now: start.addingTimeInterval(30)).shouldPresent
+        )
     }
 
-    func testDismissedAlertStaysHiddenUntilConditionClears() {
+    func testWindowLockSuppressesReappearanceWithinTheSameWindow() {
+        var monitor = QuotaAlertMonitor(defaults: isolatedDefaults())
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        _ = monitor.evaluate(rings: [ring("codex-5h", used: 10, window: 300)], now: start)
+        _ = monitor.evaluate(
+            rings: [ring("codex-5h", used: 10, window: 300)],
+            now: start.addingTimeInterval(3 * 60)
+        )
+
+        let first = monitor.evaluate(
+            rings: [ring("codex-5h", used: 17, window: 300)],
+            now: start.addingTimeInterval(5 * 60)
+        )
+        XCTAssertEqual(first.active.first?.windowMins, 5)
+        XCTAssertTrue(first.shouldPresent)
+
+        _ = monitor.evaluate(
+            rings: [ring("codex-5h", used: 17, window: 300)],
+            now: start.addingTimeInterval(7 * 60)
+        )
+        let reappeared = monitor.evaluate(
+            rings: [ring("codex-5h", used: 17, window: 300)],
+            now: start.addingTimeInterval(8 * 60)
+        )
+        XCTAssertEqual(reappeared.active.first?.windowMins, 5)
+        XCTAssertFalse(reappeared.shouldPresent)
+    }
+
+    func testDismissedAlertSurvivesShortFlickerThenRearms() {
         let defaults = isolatedDefaults()
         var monitor = QuotaAlertMonitor(defaults: defaults)
+        let start = Date(timeIntervalSince1970: 1_000_000)
         let exhausted = ring("codex-5h", used: 100, window: 300)
-        let first = monitor.evaluate(rings: [exhausted])
+        let first = monitor.evaluate(rings: [exhausted], now: start)
+        XCTAssertTrue(first.shouldPresent)
 
-        monitor.dismiss(alertIDs: Set(first.active.map(\.id)))
+        monitor.dismiss(alerts: first.active, now: start)
         monitor = QuotaAlertMonitor(defaults: defaults)
-        let dismissed = monitor.evaluate(rings: [exhausted])
+
+        let dismissed = monitor.evaluate(rings: [exhausted], now: start.addingTimeInterval(30))
         XCTAssertTrue(dismissed.active.isEmpty)
         XCTAssertFalse(dismissed.shouldPresent)
 
-        _ = monitor.evaluate(rings: [ring("codex-5h", used: 40, window: 300)])
-        let exhaustedAgain = monitor.evaluate(rings: [exhausted])
-        XCTAssertEqual(exhaustedAgain.active.first?.reason, .exhausted)
-        XCTAssertTrue(exhaustedAgain.shouldPresent)
+        _ = monitor.evaluate(
+            rings: [ring("codex-5h", used: 40, window: 300)],
+            now: start.addingTimeInterval(60)
+        )
+        let flicker = monitor.evaluate(
+            rings: [exhausted],
+            now: start.addingTimeInterval(120)
+        )
+        XCTAssertTrue(flicker.active.isEmpty)
+        XCTAssertFalse(flicker.shouldPresent)
+
+        _ = monitor.evaluate(
+            rings: [ring("codex-5h", used: 40, window: 300)],
+            now: start.addingTimeInterval(20 * 60)
+        )
+        let locked = monitor.evaluate(
+            rings: [exhausted],
+            now: start.addingTimeInterval(20 * 60 + 30)
+        )
+        XCTAssertEqual(locked.active.first?.reason, .exhausted)
+        XCTAssertFalse(locked.shouldPresent)
+
+        _ = monitor.evaluate(
+            rings: [ring("codex-5h", used: 40, window: 300)],
+            now: start.addingTimeInterval(61 * 60)
+        )
+        let rearmed = monitor.evaluate(
+            rings: [exhausted],
+            now: start.addingTimeInterval(62 * 60)
+        )
+        XCTAssertEqual(rearmed.active.first?.reason, .exhausted)
+        XCTAssertTrue(rearmed.shouldPresent)
     }
 
     private func isolatedDefaults() -> UserDefaults {
@@ -338,7 +416,7 @@ final class AlertDismissalTests: XCTestCase {
     }
 
     @MainActor
-    func testRenderedPopoverSizeStaysStableAfterDismissal() {
+    func testRenderedPopoverReturnsToCompactLayoutAfterDismissal() {
         let suite = "rinq-root-alert-tests-\(UUID().uuidString)"
         let store = Store(alertDefaults: UserDefaults(suiteName: suite)!)
         store.status = Status(rings: [Ring(
@@ -347,17 +425,6 @@ final class AlertDismissalTests: XCTestCase {
             resetsAt: nil, windowMins: 300, accent: "blue", spentUsd: nil, budgetUsd: nil,
             usedValue: 80, totalValue: 100, valueUnit: "percent", status: nil, statusDetail: nil
         )], updatedAt: nil)
-        store.sessions = SessionSnapshot(
-            version: 1, updatedAt: 1,
-            sessions: (0..<8).map { index in
-                AgentSession(
-                    id: "claude:fixture-\(index)", app: "Claude Code", adapter: "claude_code",
-                    project: "rinq", cwd: "/tmp/rinq-fixture", model: "fixture-model",
-                    provider: "anthropic", state: "running", isOpen: true, subagentCount: 0,
-                    summary: "Synthetic activity", startedAt: 1, updatedAt: 1, source: "hook"
-                )
-            }, counts: nil
-        )
         store.alerts = [QuotaAlert(
             ringID: "codex-5h", label: "Codex 5h", level: .warning, reason: .lowQuota,
             message: "Codex 5h has 20% remaining"
@@ -377,7 +444,9 @@ final class AlertDismissalTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         hosting.layoutSubtreeIfNeeded()
 
-        XCTAssertEqual(hosting.fittingSize, before)
+        let after = hosting.fittingSize
+        XCTAssertEqual(after.width, before.width)
+        XCTAssertEqual(after.height, before.height - PopoverLayout.alertSlotHeight)
     }
 }
 
@@ -406,33 +475,6 @@ final class VendorTrackingTests: XCTestCase {
         XCTAssertFalse(v.tracking)
         XCTAssertFalse(v.trackingCancelled)
     }
-}
-
-final class IntegrationMonitoringTests: XCTestCase {
-    private func integration(monitored: Bool, installed: Bool) -> IntegrationInfo {
-        IntegrationInfo(
-            id: "zcode", label: "ZCode", vendor: "zhipu", monitored: monitored,
-            installed: installed, configured: false, running: false, version: nil,
-            bundleId: nil, appPath: nil, usageAvailable: false, usageAdapter: nil,
-            authMethod: "unknown", authState: "unknown", planState: "unknown",
-            planReasons: [], quotaState: "unknown", usageSupport: "structured",
-            quotaSupport: "plan_only", connectURL: "https://example.invalid/",
-            latestVersion: nil, updateAvailable: nil
-        )
-    }
-
-    func testCancelledIdeStaysListedSoMonitoringCanBeResumed() {
-        XCTAssertTrue(integration(monitored: false, installed: false).isListed)
-    }
-
-    func testUndetectedMonitoredIdeIsHidden() {
-        XCTAssertFalse(integration(monitored: true, installed: false).isListed)
-    }
-
-    func testDetectedIdeIsListed() {
-        XCTAssertTrue(integration(monitored: true, installed: true).isListed)
-    }
-
 }
 
 final class ProviderTrackingLayoutTests: XCTestCase {

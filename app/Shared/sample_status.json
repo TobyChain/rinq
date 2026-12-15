@@ -135,12 +135,5 @@
       "accent": "orange"
     }
   ],
-  "agents": {
-    "running": 1,
-    "waiting": 0,
-    "doneToday": 2,
-    "failedToday": 0,
-    "lastEvent": { "state": "completed", "title": "build passed", "at": 1757300000 }
-  },
   "focus": { "mode": "focus", "remainingMins": 31, "breakEveryMins": 50 }
 }

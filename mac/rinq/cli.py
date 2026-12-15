@@ -40,12 +40,6 @@ def cmd_push(args: argparse.Namespace) -> int:
     ev = {"source": args.source or "cli", "state": args.state, "title": args.title}
     if args.detail:
         ev["detail"] = args.detail
-    if args.app:
-        ev["app"] = args.app
-    if args.session_id:
-        ev["sessionId"] = args.session_id
-    if args.cwd:
-        ev["cwd"] = args.cwd
     try:
         _post("/event", ev)
     except (urllib.error.URLError, ConnectionError):
@@ -68,14 +62,6 @@ def cmd_focus(_args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_sessions(_args: argparse.Namespace) -> int:
-    from .sessions import build_sessions
-    from .state import load_state
-
-    print(json.dumps(build_sessions(load_state()), indent=2, ensure_ascii=False))
-    return 0
-
-
 def cmd_hook_claude(_args: argparse.Namespace) -> int:
     raw = sys.stdin.read()
     try:
@@ -83,13 +69,7 @@ def cmd_hook_claude(_args: argparse.Namespace) -> int:
     except json.JSONDecodeError:
         return 0
     event = payload.get("hook_event_name", "")
-    cwd = str(payload.get("cwd", "") or "")
-    session_id = str(payload.get("session_id", "") or "")
-    ev: dict[str, Any] = {"source": "claude-code", "app": "Claude Code"}
-    if session_id:
-        ev["sessionId"] = f"claude:{session_id}"
-    if cwd:
-        ev["cwd"] = cwd
+    ev: dict[str, Any] = {"source": "claude-code"}
     if event == "SessionStart" or event == "UserPromptSubmit":
         ev.update(state="started", title="Claude Code session")
     elif event == "Notification":
@@ -122,13 +102,7 @@ def cmd_hook_traex(_args: argparse.Namespace) -> int:
     except json.JSONDecodeError:
         return 0
     event = payload.get("hook_event_name") or payload.get("event_type") or ""
-    ev: dict[str, Any] = {"source": "traex", "app": "TraeX"}
-    cwd = str(payload.get("cwd", "") or "")
-    session_id = str(payload.get("session_id", "") or payload.get("sessionId", "") or "")
-    if cwd:
-        ev["cwd"] = cwd
-    if session_id:
-        ev["sessionId"] = f"traex:{session_id}"
+    ev: dict[str, Any] = {"source": "traex"}
     if event == "Stop":
         ev.update(state="idle", title="TraeX is idle")
     elif event == "SessionEnd":
@@ -163,18 +137,9 @@ def cmd_hook_codex(args: argparse.Namespace) -> int:
     title = "Codex turn complete"
     ev: dict[str, Any] = {
         "source": "codex",
-        "app": "Codex CLI",
         "state": "idle",
         "title": title,
     }
-    cwd = str(payload.get("cwd", "") or "")
-    session_id = str(
-        payload.get("thread-id", "") or payload.get("session_id", "") or payload.get("sessionId", "") or ""
-    )
-    if cwd:
-        ev["cwd"] = cwd
-    if session_id:
-        ev["sessionId"] = f"codex:{session_id}"
     try:
         _post("/event", ev)
     except Exception:
@@ -207,16 +172,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--title", required=True)
     s.add_argument("--detail", default="")
     s.add_argument("--source", default="cli")
-    s.add_argument("--app", default="")
-    s.add_argument("--session-id", default="")
-    s.add_argument("--cwd", default="")
     s.set_defaults(func=cmd_push)
 
     s = sub.add_parser("focus", help="start a 50m focus countdown")
     s.set_defaults(func=cmd_focus)
-
-    s = sub.add_parser("sessions", help="print live local agent sessions as JSON")
-    s.set_defaults(func=cmd_sessions)
 
     s = sub.add_parser("hook-claude", help="read a Claude Code hook payload from stdin")
     s.set_defaults(func=cmd_hook_claude)

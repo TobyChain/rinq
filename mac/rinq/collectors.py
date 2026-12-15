@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -408,43 +409,61 @@ def _minimax_rings(data: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _codex_window_ring(
+    window: dict[str, Any],
+    fallback_id: str,
+    fallback_label: str,
+    fallback_accent: str,
+) -> dict[str, Any]:
+    """Build one Codex ring, identifying it by its real window length.
+
+    Codex Pro plans expose only a weekly window in ``primary_window``; the
+    slot in the response does not decide whether a window is 5-hour or weekly.
+    """
+    seconds = 0
+    try:
+        seconds = int(window.get("limit_window_seconds") or 0)
+    except (TypeError, ValueError):
+        seconds = 0
+    if seconds >= 6 * 24 * 3600:
+        ring_id, label, accent = "codex-week", "Codex week", "indigo"
+    elif 0 < seconds <= 6 * 3600:
+        ring_id, label, accent = "codex-5h", "Codex 5h", "blue"
+    else:
+        ring_id, label, accent = fallback_id, fallback_label, fallback_accent
+    mins = round(seconds / 60) if seconds else (300 if ring_id == "codex-5h" else 10080)
+    used = clamp_pct(int(window.get("used_percent", 0)))
+    return {
+        "id": ring_id,
+        "label": label,
+        "vendor": "codex",
+        "kind": "window",
+        "usedPercent": used,
+        "usedValue": used,
+        "totalValue": 100,
+        "valueUnit": "percent",
+        "resetsAt": window.get("reset_at"),
+        "windowMins": mins,
+        "accent": accent,
+    }
+
+
 def _codex_rings(data: dict[str, Any]) -> list[dict[str, Any]]:
     rl = data.get("rate_limit", {})
-    primary = rl.get("primary_window", {})
-    secondary = rl.get("secondary_window", {})
     rings = []
-    if primary:
-        rings.append(
-            {
-                "id": "codex-5h",
-                "label": "Codex 5h",
-                "vendor": "codex",
-                "kind": "window",
-                "usedPercent": clamp_pct(int(primary.get("used_percent", 0))),
-                "usedValue": clamp_pct(int(primary.get("used_percent", 0))),
-                "totalValue": 100,
-                "valueUnit": "percent",
-                "resetsAt": primary.get("reset_at"),
-                "windowMins": round(int(primary.get("limit_window_seconds", 18000)) / 60),
-                "accent": "blue",
-            }
-        )
-    if secondary:
-        rings.append(
-            {
-                "id": "codex-week",
-                "label": "Codex week",
-                "vendor": "codex",
-                "kind": "window",
-                "usedPercent": clamp_pct(int(secondary.get("used_percent", 0))),
-                "usedValue": clamp_pct(int(secondary.get("used_percent", 0))),
-                "totalValue": 100,
-                "valueUnit": "percent",
-                "resetsAt": secondary.get("reset_at"),
-                "windowMins": round(int(secondary.get("limit_window_seconds", 604800)) / 60),
-                "accent": "indigo",
-            }
-        )
+    seen: set[str] = set()
+    for fallback_id, fallback_label, fallback_accent, key in (
+        ("codex-5h", "Codex 5h", "blue", "primary_window"),
+        ("codex-week", "Codex week", "indigo", "secondary_window"),
+    ):
+        window = rl.get(key)
+        if not isinstance(window, dict) or not window:
+            continue
+        ring = _codex_window_ring(window, fallback_id, fallback_label, fallback_accent)
+        if ring["id"] in seen:
+            continue
+        seen.add(ring["id"])
+        rings.append(ring)
     return rings
 
 
@@ -505,6 +524,37 @@ def _openai(cfg: dict) -> list[dict[str, Any]]:
             "accent": "green",
         }
     ]
+
+
+def _openrouter(cfg: dict) -> list[dict[str, Any]]:
+    """Read the key’s own USD cap, never the account balance or lifetime usage."""
+    key = sources.vendor_key(cfg, "openrouter", "OPENROUTER_API_KEY")
+    if not key:
+        return []
+    response = _get_json("https://openrouter.ai/api/v1/key", key)
+    data = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(data, dict):
+        return []
+    if "limit" in data and data["limit"] is None:
+        status = _status_ring("openrouter", "quota_unavailable")
+        status["statusDetail"] = "No spending limit set on this key"
+        return [status]
+    limit, remaining = data.get("limit"), data.get("limit_remaining")
+    if not all(type(n) in (int, float) and math.isfinite(n) for n in (limit, remaining)):
+        return []
+    if limit <= 0 or remaining > limit:
+        return []
+    # A key can reset periodically. Lifetime usage can span earlier periods.
+    used = round(limit - remaining, 8)
+    pct = clamp_pct(used / limit * 100)
+    if remaining > 0:
+        pct = min(pct, 99)  # Rounding must not trigger an exhaustion alert.
+    return [{
+        "id": "openrouter-key", "label": "OpenRouter key", "vendor": "openrouter",
+        "kind": "budget", "accent": "indigo", "valueUnit": "USD",
+        "usedValue": used, "totalValue": limit, "usedPercent": pct,
+        "spentUsd": used, "budgetUsd": limit, "remaining": remaining, "currency": "USD",
+    }]
 
 
 def _anthropic(cfg: dict) -> list[dict[str, Any]]:
@@ -572,6 +622,7 @@ _COLLECTORS = {
     "mock": _mock,
     "codex": _codex,
     "openai": _openai,
+    "openrouter": _openrouter,
     "anthropic": _anthropic,
     "deepseek": _deepseek,
     "moonshot": _moonshot,
@@ -586,18 +637,13 @@ _STATUS_META = {
     "minimax": ("MiniMax Coding Plan", "orange"),
     "deepseek": ("DeepSeek", "teal"),
     "openai": ("OpenAI API", "green"),
+    "openrouter": ("OpenRouter key", "indigo"),
     "anthropic": ("Claude API", "orange"),
     "moonshot": ("Kimi / Moonshot", "purple"),
     "zhipu": ("GLM / Zhipu", "red"),
     "xiaomi": ("Xiaomi MiMo", "orange"),
     "jina": ("Jina AI", "teal"),
 }
-
-# Vendors with no implemented live-quota route. Adding a key does not produce a
-# ring, so they get an explicit "not supported yet" status instead of the
-# misleading "connected, but quota unavailable" wording.
-_QUOTA_UNSUPPORTED_VENDORS = {"anthropic", "xiaomi"}
-
 
 def _status_ring(vendor: str, status: str) -> dict[str, Any]:
     label, _accent = _STATUS_META[vendor]
@@ -655,7 +701,7 @@ def collect(cfg: dict) -> list[dict[str, Any]]:
         # A connected provider stays visible when quota lookup fails.
         # Status rows are not percentages and do not trigger quota alerts.
         elif name in active:
-            if name in _QUOTA_UNSUPPORTED_VENDORS:
+            if name in config_mod.UNSUPPORTED_QUOTA:
                 status = "quota_unsupported"
             else:
                 status = "quota_unavailable"

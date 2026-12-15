@@ -14,7 +14,9 @@ DEFAULT_PORT = 7788
 # Vendor ids the app knows about, in default display order. The user reorders
 # in the Settings UI; vendors with no credential and no
 # ChatGPT login are hidden automatically.
-VENDOR_IDS = ["codex", "minimax", "deepseek", "openai", "anthropic", "moonshot", "zhipu", "xiaomi", "jina"]
+VENDOR_IDS = ["codex", "minimax", "deepseek", "openai", "anthropic", "moonshot", "zhipu", "xiaomi", "jina", "openrouter"]
+# Recognized credentials and implemented quota endpoints are separate capabilities.
+UNSUPPORTED_QUOTA = {"anthropic", "xiaomi"}
 
 DEFAULT_CONFIG = {
     "port": DEFAULT_PORT,
@@ -36,20 +38,12 @@ DEFAULT_CONFIG = {
     # IDE keeps its identity row but is not probed, so Rinq reads none of its
     # files. Removing an id resumes monitoring.
     "integrationOff": [],
-    # SSH destinations whose local agent sessions Rinq also watches. Each
-    # entry is a plain ssh destination string ("user@host", an IP, or an
-    # ~/.ssh/config alias without a RemoteCommand) or {"id", "destination"}.
-    # Scans are serial, read-only, and reuse one ControlMaster connection per
-    # host. A probe ships the recent transcript tails back over SSH; they are
-    # parsed locally, in memory only, and just state plus a one-line summary
-    # is kept.
-    "sessionRemotes": [],
     # Order ring ids are displayed (rings, bars, and the dashboard). Anything
     # not listed follows in default order.
     "ringOrder": ["codex-5h", "codex-week", "minimax-5h", "minimax-week",
                   "deepseek-balance", "openai-api", "anthropic-api",
                   "moonshot-balance", "zhipu-5h", "zhipu-week", "zhipu-balance",
-                  "xiaomi-balance", "jina-balance"],
+                  "xiaomi-balance", "jina-balance", "openrouter-key"],
     "budgetUsd": {"openai": 20.0, "anthropic": 20.0},
     # Reference top-up amount (same currency as the vendor's balance) used to
     # turn an absolute prepaid balance into a ring percentage. CNY for the
@@ -65,7 +59,7 @@ DEFAULT_CONFIG = {
     # Real collectors auto-discover credentials (cc-switch db, Codex login,
     # and the "keys" block above). Vendors with no credential are omitted from
     # /status entirely. Switch to ["mock"] for synthetic demo data.
-    "collectors": ["codex", "minimax", "deepseek", "openai", "anthropic", "moonshot", "zhipu", "xiaomi", "jina"],
+    "collectors": VENDOR_IDS.copy(),
     # Overridable API hosts for providers that offer regional mirrors or proxies.
     # Only the quota-lookup host is configurable; leave empty to use the default.
     "hosts": {},

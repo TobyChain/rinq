@@ -21,16 +21,6 @@ def blank_state() -> dict[str, Any]:
         "version": 1,
         "updatedAt": now(),
         "rings": [],
-        "agents": {
-            "running": 0,
-            "subagentsRunning": 0,
-            "waiting": 0,
-            "doneToday": 0,
-            "failedToday": 0,
-            "lastEvent": None,
-        },
-        "agentSessions": {},
-        "closedSessions": {},
         "focus": {"mode": "idle", "remainingMins": 0, "breakEveryMins": 50},
     }
 

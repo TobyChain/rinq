@@ -51,22 +51,12 @@ struct RootView: View {
         PopoverLayout.make(
             ringCount: providerLayoutState.rowCount,
             visibleScreenSize: visibleScreenSize,
-            hasAlerts: alertLayoutState.reservesAlertSpace,
-            showsAgentStrip: hasAgentSessions,
-            agentSessionCount: openSessionCount
+            hasAlerts: alertLayoutState.reservesAlertSpace
         )
     }
 
     private var ringCount: Int {
         store.status?.rings.count ?? 0
-    }
-
-    private var hasAgentSessions: Bool {
-        openSessionCount > 0
-    }
-
-    private var openSessionCount: Int {
-        store.sessions?.sessions.filter { $0.isOpen == true }.count ?? 0
     }
 
     var body: some View {
@@ -112,14 +102,13 @@ struct RootView: View {
         .frame(width: layout.width, height: layout.height)
         .background(Color(NSColor.windowBackgroundColor))
         .contentShape(Rectangle())
-        .simultaneousGesture(
-            TapGesture().onEnded { dismissActiveAlerts() }
-        )
         .accessibilityAction(named: Text("Dismiss quota alert")) { dismissActiveAlerts() }
         .onAppear { onLayoutChange(layout) }
         .onChange(of: layout) { onLayoutChange($0) }
         .onChange(of: !store.alerts.isEmpty) { hasAlerts in
-            alertLayoutState.observe(hasAlerts: hasAlerts)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                alertLayoutState.observe(hasAlerts: hasAlerts)
+            }
         }
         .onChange(of: ringCount) { count in
             providerLayoutState.observe(ringCount: count)
@@ -128,7 +117,7 @@ struct RootView: View {
 
     private func dismissActiveAlerts() {
         var dismissed = false
-        withAnimation(nil) { dismissed = store.dismissAlerts() }
+        withAnimation(.easeInOut(duration: 0.2)) { dismissed = store.dismissAlerts() }
         if dismissed { onAlertsDismissed() }
     }
 }

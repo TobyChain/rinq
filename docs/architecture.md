@@ -6,7 +6,6 @@ clients. Provider quotas and local agent usage remain separate data sources.
 ```text
 Provider HTTPS APIs ── concurrent collectors ── /status ── quota rows + alerts
 Local JSONL counters ── incremental SQLite ──── /usage ─── daily usage views
-Local transcript tails + lifecycle hooks ───── /sessions ─ open-session panel
 
 iOS / watchOS ── direct provider HTTPS ── shared model ── widgets / complications
 ```
@@ -19,11 +18,15 @@ retains an unavailable status row without failing other providers. Logs contain
 the endpoint without query parameters or credentials and the exception class.
 An explicit `collectors: ["mock"]` keeps the collector in offline demo mode.
 
-On macOS credentials activate a provider automatically. The Providers tab shows
-connection state and key entry; it has no lightning indicator or activation
-switch. `GET /config` retains `enabled` as a compatibility field equal to
-`hasCredential`. Old activation settings do not override credential detection.
-Credentials do not prove API support or successful quota lookup.
+On macOS, `GET /config` exposes `supportsQuota` separately from
+`hasCredential`, `hasKeySet` and `tracking`. Credentials enable collection
+unless `trackingOff` contains the provider. The Providers tab separates
+unsupported rows and never requests new credentials for them. Local IDE
+detection in `integrations` is independent of provider quotas.
+
+The macOS daemon reads the OpenRouter key budget via `GET /api/v1/key`.
+It uses the current key limit and remaining limit, not account credits or
+lifetime usage. iOS/watchOS do not implement this adapter.
 
 `usedValue`, `totalValue`, and `valueUnit` are the quota contract.
 `usedPercent` is only the normalized rendering value. Each macOS quota row has
@@ -33,43 +36,21 @@ its own trailing ring; iOS/watchOS retain their shared native ring views.
 
 `mac/rinq/usage.py` indexes structured token counts and source metadata in
 SQLite. It supports Codex, TraeX, Claude Code, ZCode, OMP, and Pi. Conversation
-content is excluded from that index.
-
-`mac/rinq/sessions.py` reads bounded JSONL tails for Claude Code, Codex, TraeX,
-OMP, and Pi. It creates a one-line summary in memory, then overlays lifecycle
-state from hooks. `mac/rinq/ide_sessions.py` adds VSCode-family IDE chats by
-capability-detecting the per-workspace chat store (`chat.ChatSessionStore.index`
-plus `chatSessions/*.json`) in a read-only SQLite pass; products without that
-layout are skipped, and products cancelled in Integrations are not read at all.
-`mac/rinq/remote_sessions.py` extends the same parsers to hosts listed in
-`config.json`'s `sessionRemotes`: a background refresher pipes a read-only
-probe script over SSH to each host serially (BatchMode, one ControlMaster
-socket per host), parses the returned transcript tails with the local
-parsers, and keeps the last good snapshot while a host is unreachable.
-`/sessions` returns at most twelve sessions ordered by CLI,
-app, and running / subagents running / waiting / idling. `SessionEnd` removes
-a session, and `POST /sessions/close` lets the macOS panel hide any session via
-the same tombstone (the agent process keeps running). Claude Code sessions with
-an unanswered `AskUserQuestion` call report `waiting` plus a `question` payload
-so the panel can show the prompt and options. Without lifecycle hooks,
-visibility is inferred from recent log
-activity rather than terminal-process inspection; see `schema/status.md` for
-time limits. Hook records contain state and metadata, never prompt or reply text.
-
-The macOS `Store` publishes session snapshots independently of provider quota
-responses. While the popover is open, it requests `/sessions` every two seconds;
-closing the popover cancels that task. The daemon caches scans for five seconds
-and invalidates the snapshot after lifecycle events. General quota, settings,
-and usage refresh remains on the thirty-second application timer.
+content is excluded from that index. Rinq does not scan or display agent
+sessions.
 
 ## UI and distribution
 
 The macOS popover is at most 480 points wide and uses up to 62% of the visible
 screen height, including its outer frame. Sparse dashboards retain a minimum
-content height of 316 points when the screen permits. The session panel has
-space for up to five rows, with further sessions available by scrolling.
-Alerts reserve their layout slot until the popover closes; dismissing an alert
-does not move the quota rows or session panel.
+content height of 316 points when the screen permits.
+Hover shows the latest snapshot without starting requests or explicitly activating
+the app. Clicking the menu item pins the preview and refreshes it. Scheduled and
+manual reads share in-flight requests per endpoint. Quota alerts and menu bar
+updates do not wait for local usage indexing or configuration reads.
+Alerts follow the current alert state: dismissing restores the compact layout and
+removes the alert slot. Rapid usage is measured over 5, 15, and 30 minute
+windows with per-window locks; a shorter window carries the higher urgency.
 
 Source installs use `install.sh`. DMG bundles use `DaemonSetup.swift` and the
 bundled `install-daemon.sh` for bootstrap. `scripts/build-dmg.sh` and
@@ -78,6 +59,6 @@ executable does not install or restart the user's runtime.
 
 The daemon binds to `127.0.0.1:7788` by default. Configuration and account
 connection writes are restricted to loopback clients. The iOS/watchOS clients
-fetch providers directly and do not use the Mac session endpoint.
+fetch providers directly and do not use the Mac daemon.
 JSON responses use `Cache-Control: no-store` and do not grant cross-origin
-browser access, so arbitrary websites cannot read local session summaries.
+browser access, so arbitrary websites cannot read local quota and usage data.

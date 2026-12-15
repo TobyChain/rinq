@@ -84,29 +84,53 @@ enum TRProviders {
               let rl = json["rate_limit"] as? [String: Any] else { return [] }
 
         var rings: [TRRing] = []
+        var seen = Set<String>()
         if let primary = rl["primary_window"] as? [String: Any] {
-            rings.append(TRRing(
-                id: "codex-5h", label: "Codex 5h", vendor: "codex", kind: "window",
-                usedPercent: int(primary["used_percent"]).map(clamp),
-                remainingPercent: nil, remaining: nil, currency: nil,
-                resetsAt: int(primary["reset_at"]),
-                windowMins: int(primary["limit_window_seconds"]).map { $0 / 60 },
-                accent: "blue", spentUsd: nil, budgetUsd: nil,
-                usedValue: int(primary["used_percent"]).map(Double.init), totalValue: 100,
-                valueUnit: "percent", status: nil))
+            let ring = codexRing(
+                primary, fallbackID: "codex-5h",
+                fallbackLabel: "Codex 5h", fallbackAccent: "blue"
+            )
+            if seen.insert(ring.id).inserted { rings.append(ring) }
         }
         if let secondary = rl["secondary_window"] as? [String: Any] {
-            rings.append(TRRing(
-                id: "codex-week", label: "Codex week", vendor: "codex", kind: "window",
-                usedPercent: int(secondary["used_percent"]).map(clamp),
-                remainingPercent: nil, remaining: nil, currency: nil,
-                resetsAt: int(secondary["reset_at"]),
-                windowMins: int(secondary["limit_window_seconds"]).map { $0 / 60 },
-                accent: "indigo", spentUsd: nil, budgetUsd: nil,
-                usedValue: int(secondary["used_percent"]).map(Double.init), totalValue: 100,
-                valueUnit: "percent", status: nil))
+            let ring = codexRing(
+                secondary, fallbackID: "codex-week",
+                fallbackLabel: "Codex week", fallbackAccent: "indigo"
+            )
+            if seen.insert(ring.id).inserted { rings.append(ring) }
         }
         return rings
+    }
+
+    /// Codex Pro plans expose only a weekly window in `primary_window`; the
+    /// response slot does not decide whether a window is 5-hour or weekly.
+    private static func codexRing(
+        _ window: [String: Any],
+        fallbackID: String,
+        fallbackLabel: String,
+        fallbackAccent: String
+    ) -> TRRing {
+        let seconds = int(window["limit_window_seconds"]) ?? 0
+        let id: String
+        let label: String
+        let accent: String
+        if seconds >= 6 * 24 * 3600 {
+            id = "codex-week"; label = "Codex week"; accent = "indigo"
+        } else if seconds > 0 && seconds <= 6 * 3600 {
+            id = "codex-5h"; label = "Codex 5h"; accent = "blue"
+        } else {
+            id = fallbackID; label = fallbackLabel; accent = fallbackAccent
+        }
+        let mins = seconds > 0 ? seconds / 60 : (id == "codex-5h" ? 300 : 10080)
+        return TRRing(
+            id: id, label: label, vendor: "codex", kind: "window",
+            usedPercent: int(window["used_percent"]).map(clamp),
+            remainingPercent: nil, remaining: nil, currency: nil,
+            resetsAt: int(window["reset_at"]),
+            windowMins: mins,
+            accent: accent, spentUsd: nil, budgetUsd: nil,
+            usedValue: int(window["used_percent"]).map(Double.init), totalValue: 100,
+            valueUnit: "percent", status: nil)
     }
 
     // MARK: - MiniMax coding plan

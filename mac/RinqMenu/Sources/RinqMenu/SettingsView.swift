@@ -24,13 +24,6 @@ struct DashboardView: View {
     private var content: some View {
         let allRings = store.status?.rings ?? []
         return VStack(spacing: 0) {
-            if let snapshot = store.sessions, snapshot.sessions.contains(where: { $0.isOpen == true }) {
-                AgentSessionsPanel(
-                    snapshot: snapshot,
-                    onClose: { id in Task { await store.closeSession(id) } }
-                )
-            }
-
             if allRings.isEmpty {
                 Text("No active rings. Add a provider in the Providers tab.")
                     .font(.system(size: 11))
@@ -74,55 +67,20 @@ struct DashboardView: View {
 struct SettingsView: View {
     @ObservedObject var store: Store
 
-    private var detectedIntegrations: [IntegrationInfo] {
-        (store.settings?.integrations ?? []).filter(\.isListed)
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !detectedIntegrations.isEmpty {
-                            ForEach(detectedIntegrations) { integration in
-                                IntegrationRow(store: store, integration: integration)
-                                if integration.id != detectedIntegrations.last?.id { Divider() }
-                            }
-                        } else {
-                            Text("No supported coding IDE detected.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } label: {
-                    HStack {
-                        Text("Local coding IDEs")
-                        Spacer()
-                        Button {
-                            Task { await store.refreshIntegrations() }
-                        } label: {
-                            Label("Refresh", systemImage: "arrow.clockwise")
-                        }
-                        .controlSize(.small)
-                        .help("Scan this Mac again for local coding IDEs")
-                    }
-                }
-
-                GroupBox("Providers") {
-                    VStack(spacing: 0) {
                 if let vendors = store.settings?.vendors {
-                    ForEach(vendors) { v in
-                        ProviderRow(store: store, vendor: v)
-                            .padding(.vertical, 5)
-                        if v.id != vendors.last?.id { Divider() }
+                    let available = vendors.filter(\.canReadQuota)
+                    let unsupported = vendors.filter { !$0.canReadQuota }
+                    providerGroup("Quota providers", vendors: available)
+                    if !unsupported.isEmpty {
+                        providerGroup("Live quota unavailable", vendors: unsupported)
                     }
                 } else {
-                            Text("Connecting to rinq daemon…")
-                                .foregroundStyle(.secondary)
-                                .padding(8)
-                        }
-                    }
+                    Text("Connecting to rinq daemon…")
+                        .foregroundStyle(.secondary)
+                        .padding(8)
                 }
 
                 GroupBox("Ring order") {
@@ -141,73 +99,18 @@ struct SettingsView: View {
         }
         .frame(maxWidth: .infinity)
     }
-}
 
-private struct IntegrationRow: View {
-    @ObservedObject var store: Store
-    let integration: IntegrationInfo
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Circle().fill(dotColor).frame(width: 8, height: 8)
-                Text(integration.label)
-                    .font(.system(size: 12, weight: .medium))
-                if let version = integration.version {
-                    Text("v\(version)")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
+    /// Keep unsupported accounts discoverable without asking for credentials.
+    private func providerGroup(_ title: String, vendors: [VendorInfo]) -> some View {
+        GroupBox(title) {
+            VStack(spacing: 0) {
+                ForEach(vendors) { vendor in
+                    ProviderRow(store: store, vendor: vendor)
+                        .padding(.vertical, 5)
+                    if vendor.id != vendors.last?.id { Divider() }
                 }
-                if integration.updateAvailable == true {
-                    Text("update")
-                        .font(.system(size: 8, weight: .semibold))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.orange)
-                        .help("A newer version is available: \(integration.latestVersion ?? "")")
-                }
-                Spacer(minLength: 6)
-                Toggle("", isOn: monitored)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(.green)
-                    .controlSize(.small)
-                    .help(integration.monitored ? "Monitoring is on" : "Monitoring is off")
-            }
-            if integration.monitored {
-                detailLines
             }
         }
-        .padding(.vertical, 4)
-    }
-
-    /// A cancelled IDE is not probed, so only its identity row is shown.
-    /// This section manages local usage monitoring only; account, plan, and
-    /// quota state belong to the Providers section below.
-    @ViewBuilder
-    private var detailLines: some View {
-        if integration.usageAvailable {
-            Text("usage tracked")
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-                .help("Rinq indexes this IDE's structured local usage logs.")
-        }
-    }
-
-    private var dotColor: Color {
-        guard integration.monitored else { return .secondary }
-        if integration.installed {
-            return integration.running ? .green : .orange
-        }
-        return integration.configured ? .blue : .secondary
-    }
-
-    private var monitored: Binding<Bool> {
-        Binding(
-            get: { integration.monitored },
-            set: { on in Task { await store.setIntegrationMonitored(integration.id, on) } }
-        )
     }
 }
 
@@ -227,42 +130,73 @@ struct ProviderRow: View {
     /// hitting the disclosure triangle.
     private var header: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Circle().fill(Palette.color(vendor.accent)).frame(width: 10, height: 10)
-                Text(vendor.label).font(.system(size: 12, weight: .medium))
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                Spacer(minLength: 6)
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 6) {
+                    Circle().fill(Palette.color(vendor.accent)).frame(width: 10, height: 10)
+                    Text(vendor.label).font(.system(size: 12, weight: .medium))
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 6)
+                    Text(capability)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture { expanded.toggle() }
+            .buttonStyle(.plain)
+            .accessibilityLabel(vendor.label + ", " + capability)
 
-            Toggle("", isOn: tracking)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(.green)
-                .controlSize(.small)
-                .disabled(!vendor.hasCredential)
-                .help(trackingHelp)
+            if vendor.canReadQuota || vendor.hasCredential {
+                Toggle("", isOn: tracking)
+                    .labelsHidden()
+                    .accessibilityLabel("Track " + vendor.label)
+                    .toggleStyle(.switch)
+                    .tint(.green)
+                    .controlSize(.small)
+                    .disabled(!vendor.hasCredential || store.isSaving(vendor.id))
+                    .help(trackingHelp)
+            }
         }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                SecureField("API key", text: Binding(
-                    get: { store.keyDraft(vendor.id) },
-                    set: { store.setDraft(vendor.id, $0) }))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
-                Button("Save") { Task { await store.saveKey(vendor.id) } }
+            if vendor.canReadQuota && vendor.id != "codex" {
+                HStack {
+                    SecureField(vendor.id == "openai" ? "Admin API key" : "API key", text: Binding(
+                        get: { store.keyDraft(vendor.id) },
+                        set: { store.setDraft(vendor.id, $0) }))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                    Button {
+                        Task { await store.saveKey(vendor.id) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if store.isSaving(vendor.id) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Saving…")
+                            } else {
+                                Text("Save")
+                            }
+                        }
+                    }
                     .controlSize(.small)
+                    .disabled(store.isSaving(vendor.id) || store.keyDraft(vendor.id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            if let error = store.saveError(vendor.id) {
+                Text(error)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if vendor.hasKeySet {
                 HStack {
                     Button("Clear key", role: .destructive) { Task { await store.clearKey(vendor.id) } }
                         .controlSize(.small)
+                        .disabled(store.isSaving(vendor.id))
                     Spacer()
                 }
             }
@@ -279,12 +213,31 @@ struct ProviderRow: View {
         )
     }
 
+    private var capability: String {
+        guard vendor.canReadQuota else { return "No quota adapter" }
+        switch vendor.id {
+        case "codex": return "Local login"
+        case "zhipu": return "Plan / balance"
+        case "openrouter": return "Key budget"
+        case "openai": return "Org spend"
+        case "jina": return "Token pool"
+        default: return vendor.kind == "subscription" ? "Plan limits" : "Balance"
+        }
+    }
+
     private var trackingHelp: String {
+        if !vendor.canReadQuota { return "Show or hide the unsupported status row" }
+        if !vendor.hasCredential && vendor.id == "codex" { return "Sign in to Codex locally" }
         if !vendor.hasCredential { return "Add a credential below to track this provider" }
         return vendor.tracking ? "Quota tracking is on" : "Quota tracking is cancelled"
     }
 
     private var hint: String {
+        if !vendor.canReadQuota { return "Rinq has no live quota integration for this provider. No key is needed." }
+        if vendor.id == "openrouter" {
+            return "Use an ordinary OpenRouter key with a spending limit. Shows its USD budget only, not your account balance. No management key needed."
+        }
+        if vendor.id == "openai" { return "Use an organization admin key to read API costs. This does not track ChatGPT subscriptions." }
         if vendor.trackingCancelled {
             return "Quota tracking is cancelled. Rinq keeps the credential but stops fetching this vendor and hides its rings."
         }

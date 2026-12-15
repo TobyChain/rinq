@@ -29,6 +29,7 @@ struct RingArc: View {
     private var alertColor: Color {
         if !ring.hasQuotaValue { return .secondary }
         switch alert?.level {
+        case .extreme: return .pink
         case .critical: return .red
         case .warning: return .orange
         case nil: return Palette.color(ring.accent)
@@ -63,14 +64,45 @@ struct ProviderQuotaRow: View {
     var body: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(ring.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundStyle(alert == nil ? .secondary : alertColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                if let alert {
+                    Text(ring.label)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text(alert.message)
+                        .font(.system(size: 10))
+                        .foregroundStyle(alertColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else {
+                    HStack(spacing: 4) {
+                        Text(ring.label)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let remainingText {
+                            Text(remainingText)
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.72)
+                        }
+                    }
+                    HStack(spacing: 4) {
+                        Text(valueText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
+                        Spacer(minLength: 2)
+                        if let resetText = ring.resetText {
+                            Text(resetText)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.72)
+                        }
+                    }
+                }
             }
             Spacer(minLength: 6)
             ZStack {
@@ -98,16 +130,30 @@ struct ProviderQuotaRow: View {
     private var alertColor: Color {
         if !ring.hasQuotaValue { return .secondary }
         switch alert?.level {
+        case .extreme: return .pink
         case .critical: return .red
         case .warning: return .orange
         case nil: return Palette.color(ring.accent)
         }
     }
 
-    private var subtitle: String {
-        if let alert { return alert.message }
-        let detail = ring.statusDetail ?? ring.resetText ?? ""
-        return detail.isEmpty ? ring.valueText : "\(ring.valueText) · \(detail)"
+    private var valueText: String {
+        if !ring.hasQuotaValue {
+            if let detail = ring.statusDetail, !detail.isEmpty { return detail }
+            if ring.remaining != nil { return "No reference amount set" }
+        }
+        return ring.valueText
+    }
+
+    private var remainingText: String? {
+        if let remaining = ring.remaining {
+            let unit = ring.valueUnit == nil ? (ring.currency ?? "") : ""
+            let value = [ring.formatValue(remaining), unit].filter { !$0.isEmpty }.joined(separator: " ")
+            return "\(value) remaining"
+        }
+        guard let usedPercent = ring.usedPercent else { return nil }
+        let percent = max(0, ring.remainingPercent ?? (100 - usedPercent))
+        return "\(percent)% remaining"
     }
 
     private func updatePulse(active: Bool) {
@@ -127,14 +173,43 @@ struct AlertBanner: View {
     @State private var pulse = false
 
     private var highestLevel: QuotaAlertLevel {
-        alerts.contains { $0.level == .critical } ? .critical : .warning
+        alerts.map(\.level).max { $0.priority < $1.priority } ?? .warning
+    }
+
+    private var title: String {
+        if alerts.contains(where: { $0.reason == .exhausted }) { return "Quota exhausted" }
+        switch highestLevel {
+        case .extreme: return "Extreme usage spike"
+        case .critical: return "Quota critical"
+        case .warning: return "Quota alert"
+        }
+    }
+
+    private var icon: String {
+        if alerts.contains(where: { $0.reason == .exhausted }) {
+            return "exclamationmark.octagon.fill"
+        }
+        switch highestLevel {
+        case .extreme: return "bolt.fill"
+        case .critical: return "exclamationmark.octagon.fill"
+        case .warning: return "flame.fill"
+        }
+    }
+
+    private var tint: Color {
+        if alerts.contains(where: { $0.reason == .exhausted }) { return .red }
+        switch highestLevel {
+        case .extreme: return .pink
+        case .critical: return .red
+        case .warning: return .orange
+        }
     }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: highestLevel == .critical ? "exclamationmark.octagon.fill" : "flame.fill")
+            Image(systemName: icon)
             VStack(alignment: .leading, spacing: 2) {
-                Text(highestLevel == .critical ? "Quota exhausted" : "Quota alert")
+                Text(title)
                     .font(.system(size: 11, weight: .bold))
                 Text(alerts.prefix(2).map(\.message).joined(separator: " · "))
                     .font(.system(size: 10))
@@ -145,10 +220,10 @@ struct AlertBanner: View {
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(.secondary)
         }
-        .foregroundStyle(highestLevel == .critical ? .red : .orange)
+        .foregroundStyle(tint)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background((highestLevel == .critical ? Color.red : Color.orange).opacity(pulse ? 0.18 : 0.08), in: RoundedRectangle(cornerRadius: 9))
+        .background(tint.opacity(pulse ? 0.18 : 0.08), in: RoundedRectangle(cornerRadius: 9))
         .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: pulse)
         .onAppear { pulse = true }
     }

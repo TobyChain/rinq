@@ -50,11 +50,6 @@ the complication. All timestamps are Unix epoch seconds.
       "accent": "green"
     }
   ],
-  "agents": {
-    "running": 1, "subagentsRunning": 0, "waiting": 0,
-    "doneToday": 2, "failedToday": 0,
-    "lastEvent": { "state": "completed", "title": "Agent completed", "at": 1757300000 }
-  },
   "focus": { "mode": "focus", "remainingMins": 31, "breakEveryMins": 50 }
 }
 ```
@@ -76,6 +71,19 @@ fill used to draw the ring.
   currency); it is `null` when no reference is configured, in which case the
   watch shows the absolute remaining amount and a grey ring.
 
+### Provider capabilities and OpenRouter (macOS)
+
+`GET /config` adds `vendors[].supportsQuota`, a boolean indicating an implemented
+adapter. It does not imply a credential or a successful request. Older daemons
+may omit the field. `tracking` controls whether an existing credential is used.
+
+`openrouter-key` is a USD `budget` ring for one API key. The source is
+`GET https://openrouter.ai/api/v1/key` with bearer authentication. `totalValue`
+is `data.limit`, `remaining` is `data.limit_remaining`, and `usedValue` is their
+difference. Positive remaining amounts keep the display below 100% to avoid a
+false exhaustion alert. A null limit produces a non-alerting `quota_unavailable`
+row with an explanation. No reset timestamp or account balance is inferred.
+
 ## Rules
 
 - `rings[].usedPercent` is 0..100, already clamped by the collector. Use `null`
@@ -89,133 +97,9 @@ fill used to draw the ring.
   values fall back to `blue` on the watch.
 - Events (`POST /event`) use states: `started running subagents_running waiting
   idle completed failed closed`.
-  Optional fields are `source`, `app`, `title`, `detail`, `sessionId`, `cwd`,
-  and `model`. When `sessionId` is present the event also updates the
-  `GET /sessions` overlay (`agentSessions` in daemon state) keyed by that id;
-  `SessionEnd` uses `closed` and clears the session from the open-session list.
-  Overlay records expire per state (5m for started/running/subagents_running,
-  10m for waiting/idle, 1h for completed/failed). Only lifecycle state, app,
-  cwd, model, subagent count and timestamps are persisted. Event title/detail
-  never enter persisted session records; summaries come from transcript tails
-  in memory. A completed hook marks the end of a turn and displays as idle.
-- `agents.running`, `agents.subagentsRunning`, and `agents.waiting` in
-  `GET /status` are overwritten with the live counts from `GET /sessions` on
-  every build. `doneToday` and `failedToday` remain hook-derived daily
-  counters.
-
-## Local agent sessions
-
-`GET /sessions` returns a quick-glance snapshot of open local terminal-agent
-sessions, rebuilt in memory from JSONL transcripts on every request (scans are
-throttled to one per 5 seconds). Closed sessions are omitted. Without hooks,
-idle or waiting activity remains visible for at most 10 minutes; open shell
-commands and subagent activity retain a 15-minute running grace window.
-Prompt and assistant text is never persisted; only a one-line summary is
-returned. All timestamps are Unix epoch seconds.
-JSON responses disable HTTP caching and do not allow cross-origin browser reads.
-
-```json
-{
-  "version": 1,
-  "updatedAt": 1757300000,
-  "counts": {
-    "running": 1, "subagentsRunning": 1, "waiting": 1, "idle": 1,
-    "active": 3, "open": 4,
-    "doneToday": 3, "failedToday": 0
-  },
-  "sessions": [
-    {
-      "id": "claude:7f3a…",
-      "app": "Claude Code",
-      "adapter": "claude_code",
-      "project": "rinq",
-      "cwd": "/Users/me/code/rinq",
-      "model": "claude-sonnet-4-5",
-      "provider": "anthropic",
-      "state": "waiting",
-      "isOpen": true,
-      "subagentCount": 0,
-      "summary": "using Bash",
-      "startedAt": 1757299000,
-      "updatedAt": 1757300000,
-      "source": "log",
-      "question": {"text": "Which approach?", "options": ["A", "B"]},
-      "remote": "gpu-248"
-    }
-  ],
-  "remotes": [{"id": "gpu-248", "state": "ok"}, {"id": "gpu-243", "state": "unreachable"}]
-}
-```
-
-- `state` for displayed open sessions is one of `running`,
-  `subagents_running`, `waiting` (approval prompt open), or `idle`. Closed,
-  completed, and failed sessions are omitted from the display. Log-derived
-  state uses grace windows: a transcript modified within 120s is running; an
-  open tool call stays running for 15 minutes (shell tools) or 120 seconds
-  (other tools). Stale activity becomes idle and is omitted after its grace
-  window; waiting inferred within the 10-minute visibility window is an
-  estimate, not proof that an approval dialog is open. Only the 40 newest
-  candidate transcripts touched within 24 hours are parsed, using their last
-  96KB and up to 80 trailing entries. At most 12 open sessions are returned,
-  grouped by CLI (`adapter`) and then
-  ordered by running, subagents running, waiting, idling.
-- `adapter` is one of `claude_code`, `codex`, `traex`, `omp`, `pi`,
-  `vscode_chat`.
-- `question` is optional. It carries an unanswered
-  agent prompt — today an unresolved Claude Code `AskUserQuestion` call with
-  up to four option labels; it is rebuilt in memory and never persisted.
-  `POST /sessions/close` accepts `{"id": "<session id>"}` from loopback
-  clients only, drops the hook record, and writes a tombstone that hides the
-  session from later snapshots. Closing hides the row in Rinq; it does not
-  stop the agent process or close the IDE chat.
-- `remote` is set when the session was collected from a host configured in
-  `config.json`'s `sessionRemotes` (a plain ssh destination or an
-  `{"id", "destination"}` entry). The id is prefixed with the remote id
-  (`<remote>:<adapter>:<session>`), so tombstones stay per host. The daemon
-  pipes a read-only probe script to `python3 -` on each host serially every
-  45 seconds: BatchMode only (no interactive auth), an 8s connect timeout, a
-  20s probe timeout, and one ControlMaster socket under `~/.rinq/ssh/` per
-  host so scans reuse a single connection. Probes read the same transcript
-  roots as the local scanner; only state and one-line summaries are derived,
-  never persisted. An unreachable host keeps its last good sessions visible
-  and reports `state: "unreachable"` in the snapshot's `remotes` array until
-  a scan succeeds. Hosts sharing one filesystem (an NFS home, for example)
-  report the same transcript through different host ids; sessions are
-  deduplicated across hosts by their underlying transcript identity, and the
-  copy from the host with the freshest activity wins and carries that host's
-  id. Destination aliases with an `~/.ssh/config` RemoteCommand
-  cannot run the probe; configure the `user@host` form instead. Remote state
-  inference compares remote file mtimes against the local clock, so hosts are
-  assumed NTP-synchronized; a skewed clock stretches or shortens the grace
-  windows.
-- `isOpen` identifies a session reported open by a fresh hook or inferred open
-  from recent log activity. It is not a terminal-process liveness check. `source`
-  is `log` (reconstructed from transcript tails) or `hook`
-  (authoritative overlay from a `POST /event` carrying the same `sessionId`).
-  Hook state overrides log-derived state for the same id while fresh, retaining
-  the log-derived summary. A closed-session tombstone suppresses later log
-  flushes and late idle/waiting events. A new `started` event explicitly reopens
-  that id. Hook updates invalidate the cached snapshot before acknowledgement.
-  The macOS popover and web panel poll sessions independently every two seconds.
-- Default log roots are `~/.claude/projects`, `~/.codex/sessions`,
-  `~/.trae/cli/sessions`, `~/.omp/agent/sessions`, and `~/.pi/agent/sessions`;
-  the same client env overrides as `/usage` apply.
-- `vscode_chat` sessions come from the VSCode-family chat store:
-  `User/workspaceStorage/<hash>/state.vscdb` (`chat.ChatSessionStore.index`)
-  plus `chatSessions/<id>.json`, read with a read-only SQLite connection.
-  Workspaces touched in the last week and chats updated within 24 hours are
-  considered. Editors are discovered from a product table (VSCode, Insiders,
-  VSCodium, Trae, Cursor, Windsurf); a workspace is parsed only when it uses
-  the VSCode chat index layout, so editors with different storage shapes are
-  skipped rather than misread. Cancellations in Integrations stop reads for
-  products that have an integration entry (Trae, Cursor, Windsurf); VSCode,
-  Insiders, and VSCodium have no such entry yet, so reads for them can only
-  be stopped by hand-editing `integrationOff` (a later Settings save may
-  clear it). IDE state is mtime-derived: active within 120s
-  is running, an unanswered user turn beyond that is a waiting estimate, a
-  finished turn idles. Products cancelled in Integrations (`integrationOff`)
-  are not read. An `RINQ_IDE_HOME` env override relocates the search root for
-  diagnosis and tests.
+  Optional fields are `source`, `app`, `title`, and `detail`. A `waiting`,
+  `failed`, or `completed` event sends a push notification when Pushover is
+  configured; other states are accepted and ignored.
 
 ## Local IDE integrations
 
@@ -306,8 +190,11 @@ older stored `enabled` values are inert.
 
 "route (401)" means the endpoint exists and is auth-gated (probed without a
 real key); field parsing follows each vendor's published docs and degrades to
-`unknown` if the response shape differs. `codex` 5h/week comes from the local
+`unknown` if the response shape differs. `codex` rings come from the local
 Codex ChatGPT login and the `chatgpt.com/backend-api/wham/usage` endpoint.
+The window length in `limit_window_seconds` decides the ring id
+(`codex-5h` or `codex-week`); Pro plans can return only a weekly window in
+`primary_window`, so no 5h ring is produced.
 
 `zhipu` returns rolling `CREDIT_LIMIT` windows (`limits[]` with `usage`,
 `remaining`, `nextResetTime`) for coding-plan keys; these render as window rings

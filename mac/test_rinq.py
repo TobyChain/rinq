@@ -28,24 +28,6 @@ class EventTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = {"push": {}}
 
-    def test_lifecycle_counts(self) -> None:
-        s = state_mod.blank_state()
-        events.apply_event(s, {"state": "started", "title": "t1"}, self.cfg)
-        events.apply_event(s, {"state": "waiting", "title": "t1"}, self.cfg)
-        events.apply_event(s, {"state": "completed", "title": "t1"}, self.cfg)
-        a = s["agents"]
-        self.assertEqual(a["running"], 0)
-        self.assertEqual(a["waiting"], 0)
-        self.assertEqual(a["doneToday"], 1)
-        self.assertEqual(a["failedToday"], 0)
-
-    def test_failed_counts_and_clears_waiting(self) -> None:
-        s = state_mod.blank_state()
-        events.apply_event(s, {"state": "started", "title": "t"}, self.cfg)
-        events.apply_event(s, {"state": "failed", "title": "t"}, self.cfg)
-        self.assertEqual(s["agents"]["running"], 0)
-        self.assertEqual(s["agents"]["failedToday"], 1)
-
     def test_invalid_state(self) -> None:
         s = state_mod.blank_state()
         with self.assertRaises(ValueError):
@@ -64,7 +46,7 @@ class EventTests(unittest.TestCase):
         self.assertEqual(state_mod.clamp_pct(-5), 0)
         self.assertIsNone(state_mod.clamp_pct(None))
 
-    def test_codex_hook_accepts_thread_id(self) -> None:
+    def test_codex_hook_posts_turn_complete(self) -> None:
         from rinq import cli
 
         recorded = {}
@@ -80,8 +62,8 @@ class EventTests(unittest.TestCase):
         finally:
             cli._post = original_post
 
-        self.assertEqual(recorded["sessionId"], "codex:codex-thread-1")
-        self.assertEqual(recorded["cwd"], "/tmp/codex-thread")
+        self.assertEqual(recorded["state"], "idle")
+        self.assertEqual(recorded["source"], "codex")
 
 
 class CollectorTests(unittest.TestCase):
@@ -308,6 +290,23 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(rings["codex-5h"]["usedValue"], 1)
         self.assertEqual(rings["codex-5h"]["totalValue"], 100)
         self.assertEqual(rings["codex-week"]["usedPercent"], 0)
+        self.assertEqual(rings["codex-week"]["windowMins"], 10080)
+
+    def test_codex_pro_only_weekly_window_is_a_week_ring(self) -> None:
+        data = {
+            "rate_limit": {
+                "primary_window": {
+                    "used_percent": 12,
+                    "reset_at": 1000,
+                    "limit_window_seconds": 604800,
+                },
+                "secondary_window": None,
+            }
+        }
+        rings = {r["id"]: r for r in collectors._codex_rings(data)}
+        self.assertNotIn("codex-5h", rings)
+        self.assertEqual(rings["codex-week"]["label"], "Codex week")
+        self.assertEqual(rings["codex-week"]["usedPercent"], 12)
         self.assertEqual(rings["codex-week"]["windowMins"], 10080)
 
     def test_zhipu_parses_credit_limit_windows(self) -> None:
@@ -634,55 +633,6 @@ class ConfigEndpointTests(unittest.TestCase):
         self.assertEqual(response["code"], 403)
         self.assertEqual(response["body"]["error"], "config changes are local-only")
 
-    def test_build_status_does_not_overwrite_event_during_slow_collect(self) -> None:
-        from rinq import server as server_mod
-
-        started = threading.Event()
-        release = threading.Event()
-        event_done = threading.Event()
-        original_collect = server_mod.collect
-        original_build_sessions = server_mod.build_sessions
-        state_mod.update_state(lambda state: state.clear() or state.update(state_mod.blank_state()))
-        server_mod.invalidate_sessions_cache()
-
-        def slow_collect(_cfg: dict) -> list[dict]:
-            started.set()
-            self.assertTrue(release.wait(2))
-            return []
-
-        server_mod.collect = slow_collect
-        server_mod.build_sessions = lambda state=None: {
-            "version": 1,
-            "updatedAt": 0,
-            "sessions": [],
-            "counts": {"running": 0, "subagentsRunning": 0, "waiting": 0},
-        }
-        try:
-            worker = threading.Thread(target=server_mod.build_status, daemon=True)
-            worker.start()
-            self.assertTrue(started.wait(1))
-
-            def apply_close() -> None:
-                state_mod.update_state(lambda state: events.apply_event(state, {
-                    "state": "closed", "title": "session closed",
-                    "sessionId": "claude:slow", "app": "Claude Code",
-                }, {"push": {}}))
-                event_done.set()
-
-            closer = threading.Thread(target=apply_close, daemon=True)
-            closer.start()
-            self.assertTrue(event_done.wait(1))
-            release.set()
-            worker.join(2)
-            closer.join(2)
-        finally:
-            server_mod.collect = original_collect
-            server_mod.build_sessions = original_build_sessions
-
-        saved = state_mod.load_state()
-        self.assertIn("claude:slow", saved["closedSessions"])
-
-
 class UsageTests(unittest.TestCase):
     def test_discovers_omp_sessions_from_agent_dir(self) -> None:
         agent_dir = tempfile.mkdtemp(prefix="rinq-omp-agent-")
@@ -930,7 +880,7 @@ class UsageTests(unittest.TestCase):
 
         previous = {name: os.environ.get(name) for name in (
             "RINQ_HOME", "CODEX_HOME", "TRAECLI_HOME", "CLAUDE_CONFIG_DIR",
-            "ZCODE_HOME", "PI_CODING_AGENT_DIR",
+            "ZCODE_HOME", "PI_CODING_AGENT_DIR", "PI_AGENT_DIR",
         )}
         test_home = tempfile.mkdtemp(prefix="rinq-usage-db-")
         previous_db_path = usage.USAGE_DB_PATH
@@ -941,6 +891,7 @@ class UsageTests(unittest.TestCase):
         os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(root, "missing-claude")
         os.environ["ZCODE_HOME"] = os.path.join(root, "missing-zcode")
         os.environ["PI_CODING_AGENT_DIR"] = os.path.join(root, "missing-omp")
+        os.environ["PI_AGENT_DIR"] = os.path.join(root, "missing-pi")
         try:
             from datetime import datetime, timezone
             now = datetime(2026, 9, 9, 12, tzinfo=timezone.utc)
@@ -965,591 +916,6 @@ class UsageTests(unittest.TestCase):
             self.assertNotIn("secret_prompt", columns)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 3)
 
-
-class SessionOverviewTests(unittest.TestCase):
-    ENV_NAMES = (
-        "CODEX_HOME", "TRAE_HOME", "TRAECLI_HOME", "CLAUDE_CONFIG_DIR",
-        "ZCODE_HOME", "PI_CODING_AGENT_DIR", "PI_AGENT_DIR",
-    )
-
-    def setUp(self) -> None:
-        self.cfg = {"push": {}}
-        self.previous = {name: os.environ.get(name) for name in self.ENV_NAMES}
-        root = tempfile.mkdtemp(prefix="rinq-sessions-")
-        os.environ["CODEX_HOME"] = os.path.join(root, "no-codex")
-        os.environ["TRAE_HOME"] = os.path.join(root, "no-trae")
-        os.environ["TRAECLI_HOME"] = os.path.join(root, "no-trae-cli")
-        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(root, "claude")
-        os.environ["ZCODE_HOME"] = os.path.join(root, "no-zcode")
-        os.environ["PI_CODING_AGENT_DIR"] = os.path.join(root, "no-omp")
-        os.environ["PI_AGENT_DIR"] = os.path.join(root, "no-pi")
-        self.claude_root = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects")
-
-    def tearDown(self) -> None:
-        for name, value in self.previous.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-
-    def _write_claude(self, encoded_cwd: str, session_uuid: str, rows: list, mtime_ts: int) -> None:
-        directory = os.path.join(self.claude_root, encoded_cwd)
-        os.makedirs(directory, exist_ok=True)
-        path = os.path.join(directory, session_uuid + ".jsonl")
-        with open(path, "w", encoding="utf-8") as stream:
-            for row in rows:
-                stream.write(json.dumps(row) + "\n")
-        os.utime(path, (mtime_ts, mtime_ts))
-
-    def test_claude_log_state_and_hook_overlay(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        rows = [
-            {"type": "user", "sessionId": "s1", "cwd": "/tmp/demo", "timestamp": now - 60,
-             "message": {"role": "user", "content": [
-                 {"type": "text", "text": "do the thing"}]}},
-            {"type": "assistant", "sessionId": "s1", "cwd": "/tmp/demo", "timestamp": now - 30,
-             "message": {"model": "claude-x", "content": [
-                 {"type": "text", "text": "working on it"},
-                 {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}},
-        ]
-        self._write_claude("-tmp-demo", "uuid-s1", rows, now)
-
-        snapshot = sessions.build_sessions({}, now)
-        session = next(s for s in snapshot["sessions"] if s["id"] == "claude:s1")
-        self.assertEqual(session["state"], "running")
-        self.assertEqual(session["summary"], "working on it")
-        self.assertEqual(session["project"], "demo")
-        self.assertEqual(session["source"], "log")
-        self.assertEqual(snapshot["counts"]["running"], 1)
-
-        overlay = {"agentSessions": {"claude:s1": {
-            "state": "waiting", "title": "needs approval", "app": "Claude Code", "at": now}}}
-        overlayed = sessions.build_sessions(overlay, now)
-        merged = next(s for s in overlayed["sessions"] if s["id"] == "claude:s1")
-        self.assertEqual(merged["state"], "waiting")
-        self.assertEqual(merged["source"], "hook")
-        self.assertEqual(overlayed["counts"]["waiting"], 1)
-
-    def test_slash_command_markup_is_stripped_from_summary(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        rows = [
-            {"type": "user", "sessionId": "s2", "cwd": "/tmp/demo2", "timestamp": now - 100,
-             "message": {"role": "user", "content": [
-                 {"type": "text",
-                  "text": "<command-name>/clear</command-name>\n<command-message>clear</command-message>"}]}},
-        ]
-        self._write_claude("-tmp-demo2", "uuid-s2", rows, now - 100)
-
-        snapshot = sessions.build_sessions({}, now)
-        session = next((s for s in snapshot["sessions"] if s["id"] == "claude:s2"), None)
-        self.assertIsNotNone(session)
-        self.assertNotIn("<command-name>", session["summary"])
-
-    def test_open_sessions_group_by_cli_then_state(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        state = {"agents": {}, "agentSessions": {
-            "claude:idle": {"state": "idle", "app": "Claude Code", "at": now},
-            "claude:running": {"state": "started", "app": "Claude Code", "at": now},
-            "codex:waiting": {"state": "waiting", "app": "Codex CLI", "at": now},
-            "pi:sub": {"state": "subagents_running", "app": "Pi", "at": now},
-        }}
-        snapshot = sessions.build_sessions(state, now)
-        self.assertEqual(
-            [session["id"] for session in snapshot["sessions"]],
-            ["claude:running", "claude:idle", "codex:waiting", "pi:sub"],
-        )
-        self.assertEqual(snapshot["counts"]["subagentsRunning"], 1)
-
-    def test_claude_task_tool_is_subagents_running(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        rows = [{
-            "type": "assistant", "sessionId": "s-sub", "cwd": "/tmp/subagents",
-            "timestamp": now - 10,
-            "message": {"model": "claude-x", "content": [
-                {"type": "tool_use", "name": "Task", "input": {"description": "inspect"}},
-            ]},
-        }]
-        self._write_claude("-tmp-subagents", "uuid-sub", rows, now)
-        snapshot = sessions.build_sessions({}, now)
-        session = next(s for s in snapshot["sessions"] if s["id"] == "claude:s-sub")
-        self.assertEqual(session["state"], "subagents_running")
-        self.assertEqual(session["subagentCount"], 1)
-
-    def test_session_end_clears_open_session_and_suppresses_old_log(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        rows = [{
-            "type": "user", "sessionId": "s3", "cwd": "/tmp/demo3", "timestamp": now - 20,
-            "message": {"role": "user", "content": [{"type": "text", "text": "still open"}]},
-        }]
-        self._write_claude("-tmp-demo3", "uuid-s3", rows, now - 20)
-        state = state_mod.blank_state()
-        events.apply_event(state, {
-            "state": "closed", "title": "session closed", "sessionId": "claude:s3",
-        }, self.cfg)
-        self.assertNotIn("claude:s3", state["agentSessions"])
-        snapshot = sessions.build_sessions(state, now)
-        self.assertNotIn("claude:s3", [session["id"] for session in snapshot["sessions"]])
-
-        self._write_claude("-tmp-demo3", "uuid-s3", rows + [{
-            "type": "assistant", "sessionId": "s3", "cwd": "/tmp/demo3", "timestamp": now + 30,
-            "message": {"role": "assistant", "content": [{"type": "text", "text": "tail flush"}]},
-        }], now + 30)
-        flushed = sessions.build_sessions(state, now + 30)
-        self.assertNotIn("claude:s3", [session["id"] for session in flushed["sessions"]])
-
-        events.apply_event(state, {
-            "state": "started", "title": "session resumed", "sessionId": "claude:s3", "app": "Claude Code",
-        }, self.cfg)
-        reopened = sessions.build_sessions(state, now + 31)
-        session = next(s for s in reopened["sessions"] if s["id"] == "claude:s3")
-        self.assertEqual(session["source"], "hook")
-        self.assertEqual(session["state"], "running")
-
-    def test_waiting_falls_back_and_stale_log_disappears_without_close_hook(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        rows = [{
-            "type": "assistant", "sessionId": "s4", "cwd": "/tmp/demo4", "timestamp": now - 300,
-            "message": {"model": "claude-x", "content": [
-                {"type": "tool_use", "name": "Read", "input": {"path": "README.md"}},
-            ]},
-        }]
-        self._write_claude("-tmp-demo4", "uuid-s4", rows, now - 300)
-        snapshot = sessions.build_sessions({}, now)
-        session = next(s for s in snapshot["sessions"] if s["id"] == "claude:s4")
-        self.assertEqual(session["state"], "waiting")
-
-        stale = sessions.build_sessions({}, now + 301)
-        self.assertNotIn("claude:s4", [session["id"] for session in stale["sessions"]])
-
-    def test_hook_overlay_does_not_persist_message_text(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        state = state_mod.blank_state()
-        events.apply_event(state, {
-            "state": "waiting",
-            "title": "user secret prompt",
-            "detail": "assistant secret output",
-            "sessionId": "claude:s5",
-            "app": "Claude Code",
-            "cwd": "/tmp/demo5",
-        }, self.cfg)
-
-        self.assertNotIn("title", state["agentSessions"]["claude:s5"])
-        self.assertNotIn("detail", state["agentSessions"]["claude:s5"])
-        self.assertEqual(state["agents"]["lastEvent"]["title"], "Claude Code waiting")
-
-        snapshot = sessions.build_sessions(state, now)
-        session = next(s for s in snapshot["sessions"] if s["id"] == "claude:s5")
-        self.assertEqual(session["summary"], "waiting for approval")
-
-    def test_closed_tombstone_ignores_late_waiting_event(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        state = state_mod.blank_state()
-        events.apply_event(state, {
-            "state": "closed", "title": "session closed", "sessionId": "claude:s7", "app": "Claude Code",
-        }, self.cfg)
-        events.apply_event(state, {
-            "state": "waiting", "title": "late waiting", "sessionId": "claude:s7", "app": "Claude Code",
-        }, self.cfg)
-
-        self.assertNotIn("claude:s7", state["agentSessions"])
-        snapshot = sessions.build_sessions(state, now)
-        self.assertNotIn("claude:s7", [session["id"] for session in snapshot["sessions"]])
-
-    def test_multiple_subagent_hooks_count_down_per_session(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        state = state_mod.blank_state()
-        events.apply_event(state, {
-            "state": "subagents_running", "title": "subagent 1", "sessionId": "claude:s6", "app": "Claude Code",
-        }, self.cfg)
-        events.apply_event(state, {
-            "state": "subagents_running", "title": "subagent 2", "sessionId": "claude:s6", "app": "Claude Code",
-        }, self.cfg)
-        events.apply_event(state, {
-            "state": "running", "title": "subagent stopped", "sessionId": "claude:s6", "app": "Claude Code",
-        }, self.cfg)
-
-        snapshot = sessions.build_sessions(state, now)
-        session = next(s for s in snapshot["sessions"] if s["id"] == "claude:s6")
-        self.assertEqual(session["state"], "subagents_running")
-        self.assertEqual(session["subagentCount"], 1)
-
-        events.apply_event(state, {
-            "state": "running", "title": "all stopped", "sessionId": "claude:s6", "app": "Claude Code",
-        }, self.cfg)
-        settled = sessions.build_sessions(state, now + 1)
-        session = next(s for s in settled["sessions"] if s["id"] == "claude:s6")
-        self.assertEqual(session["state"], "running")
-        self.assertEqual(session["subagentCount"], 0)
-
-    def test_tail_reads_latest_80_entries_and_honors_terminal_end(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        rows = [{
-            "type": "user", "sessionId": "s8", "cwd": "/tmp/demo8", "timestamp": now - 200,
-            "message": {"role": "user", "content": [{"type": "text", "text": "start"}]},
-        }, {
-            "type": "assistant", "sessionId": "s8", "cwd": "/tmp/demo8", "timestamp": now - 199,
-            "message": {"model": "claude-x", "content": [
-                {"type": "text", "text": "running early tool"},
-                {"type": "tool_use", "name": "Bash", "input": {"command": "sleep 1"}},
-            ]},
-        }]
-        for index in range(2, 88):
-            rows.append({
-                "type": "assistant", "sessionId": "s8", "cwd": "/tmp/demo8", "timestamp": now - 200 + index,
-                "message": {"model": "claude-x", "content": [
-                    {"type": "text", "text": f"filler {index}"},
-                ]},
-            })
-        rows.append({
-            "type": "result", "sessionId": "s8", "cwd": "/tmp/demo8", "timestamp": now - 10,
-            "subtype": "success",
-        })
-        self._write_claude("-tmp-demo8", "uuid-s8", rows, now - 10)
-
-        snapshot = sessions.build_sessions({}, now)
-        self.assertNotIn("claude:s8", [session["id"] for session in snapshot["sessions"]])
-
-
-class SessionMonitoringTests(unittest.TestCase):
-    """Core coverage: IDE chat discovery, close tombstones, and SSH remotes.
-
-    Five focused tests replace the earlier per-feature suites; each keeps the
-    assertions that guard user-visible behavior (what joins the panel, what
-    hides it, what happens when a host is unreachable).
-    """
-
-    def setUp(self) -> None:
-        self.cfg = {"push": {}}
-        self.home = tempfile.mkdtemp(prefix="rinq-ide-home-")
-        self.previous_home = os.environ.get("RINQ_IDE_HOME")
-        os.environ["RINQ_IDE_HOME"] = self.home
-        self.claude_root = os.path.join(self.home, "claude", "projects")
-        self.previous_claude = os.environ.get("CLAUDE_CONFIG_DIR")
-        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.home, "claude")
-
-    def tearDown(self) -> None:
-        if self.previous_home is None:
-            os.environ.pop("RINQ_IDE_HOME", None)
-        else:
-            os.environ["RINQ_IDE_HOME"] = self.previous_home
-        if self.previous_claude is None:
-            os.environ.pop("CLAUDE_CONFIG_DIR", None)
-        else:
-            os.environ["CLAUDE_CONFIG_DIR"] = self.previous_claude
-
-    def _write_claude(self, encoded_cwd: str, session_uuid: str, rows: list, mtime_ts: int) -> None:
-        directory = os.path.join(self.claude_root, encoded_cwd)
-        os.makedirs(directory, exist_ok=True)
-        path = os.path.join(directory, session_uuid + ".jsonl")
-        with open(path, "w", encoding="utf-8") as stream:
-            for row in rows:
-                stream.write(json.dumps(row) + "\n")
-        os.utime(path, (mtime_ts, mtime_ts))
-
-    def _write_workspace(
-        self,
-        user_dir: str,
-        workspace_hash: str,
-        folder_uri: str,
-        entries: dict | None,
-        chat_files: dict | None = None,
-    ) -> Path:
-        ws = Path(self.home) / user_dir / "workspaceStorage" / workspace_hash
-        ws.mkdir(parents=True, exist_ok=True)
-        (ws / "workspace.json").write_text(json.dumps({"folder": folder_uri}))
-        db = sqlite3.connect(ws / "state.vscdb")
-        db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
-        if entries is not None:
-            db.execute(
-                "INSERT INTO ItemTable VALUES (?, ?)",
-                ("chat.ChatSessionStore.index", json.dumps({"version": 1, "entries": entries})),
-            )
-        db.commit()
-        db.close()
-        chat_dir = ws / "chatSessions"
-        chat_dir.mkdir(exist_ok=True)
-        for name, payload in (chat_files or {}).items():
-            (chat_dir / name).write_text(json.dumps(payload))
-        return ws
-
-    def _answered_chat(self, session_id: str, now_ms: int, question: str) -> dict:
-        return {
-            "version": 3, "sessionId": session_id, "creationDate": now_ms - 3_600_000,
-            "lastMessageDate": now_ms,
-            "requests": [{
-                "requestId": "r1", "timestamp": now_ms - 60_000,
-                "message": {"text": question},
-                "responseId": "resp1",
-                "response": [{"kind": "markdownContent", "content": {"value": "Working on it."}}],
-                "modelId": "copilot/claude-sonnet-4.5",
-            }],
-        }
-
-    def _claude_probe_entry(self, now_ts: int) -> dict:
-        rows = [
-            {"type": "user", "sessionId": "r1", "cwd": "/work/lab", "timestamp": now_ts - 60,
-             "message": {"role": "user", "content": [{"type": "text", "text": "train the model"}]}},
-            {"type": "assistant", "sessionId": "r1", "cwd": "/work/lab", "timestamp": now_ts - 30,
-             "message": {"model": "claude-x", "content": [{"type": "text", "text": "starting epoch 1"}]}},
-        ]
-        return {
-            "adapter": "claude_code",
-            "root": "/root/.claude/projects",
-            "path": "/root/.claude/projects/-work-lab/abc.jsonl",
-            "mtime": now_ts - 30,
-            "lines": [json.dumps(row) for row in rows],
-        }
-
-    def test_vscode_chats_join_snapshot_and_stale_or_plain_workspaces_do_not(self) -> None:
-        import time
-        from rinq import sessions
-
-        now = int(time.time())
-        sid = "11111111-2222-3333-4444-555555555555"
-        stale = "22222222-2222-3333-4444-555555555555"
-        self._write_workspace(
-            "Library/Application Support/Code/User", "hash1",
-            "file:///Users/me/demo-project",
-            {sid: {"sessionId": sid, "title": "Fix login", "lastMessageDate": now * 1000,
-                   "isEmpty": False}},
-            {f"{sid}.json": self._answered_chat(sid, now * 1000, "fix the login bug")},
-        )
-        self._write_workspace(
-            "Library/Application Support/Code/User", "hash2",
-            "file:///Users/me/old-project",
-            {stale: {"sessionId": stale, "title": "Old chat",
-                     "lastMessageDate": (now - 25 * 3600) * 1000, "isEmpty": False}},
-        )
-        # Capability detection: a workspace without the chat index is skipped.
-        self._write_workspace(
-            "Library/Application Support/Code/User", "hash3",
-            "file:///tmp/plain", entries=None,
-        )
-
-        snapshot = sessions.build_sessions({}, now)
-        shown = {s["id"]: s for s in snapshot["sessions"]}
-        self.assertIn(f"vscode:{sid}", shown)
-        session = shown[f"vscode:{sid}"]
-        self.assertEqual(session["app"], "VSCode")
-        self.assertEqual(session["adapter"], "vscode_chat")
-        self.assertEqual(session["project"], "demo-project")
-        self.assertEqual(session["cwd"], "/Users/me/demo-project")
-        self.assertEqual(session["summary"], "Working on it.")
-        self.assertEqual(session["model"], "copilot/claude-sonnet-4.5")
-        self.assertTrue(session["isOpen"])
-        self.assertIsNone(session.get("open"))
-        self.assertNotIn(f"vscode:{stale}", shown)
-        self.assertFalse([s for s in snapshot["sessions"] if s["adapter"] == "vscode_chat"
-                          and s["id"] not in (f"vscode:{sid}",)])
-
-    def test_close_tombstone_and_integration_off_hide_sessions(self) -> None:
-        import time
-        from rinq import config, events, sessions, state as state_mod
-
-        now = int(time.time())
-        sid = "33333333-2222-3333-4444-555555555555"
-        self._write_workspace(
-            "Library/Application Support/Code/User", "hash4",
-            "file:///Users/me/closeme",
-            {sid: {"sessionId": sid, "title": "Closing chat", "lastMessageDate": now * 1000,
-                   "isEmpty": False}},
-            {f"{sid}.json": self._answered_chat(sid, now * 1000, "open chat")},
-        )
-        state = state_mod.blank_state()
-        self.assertIn(f"vscode:{sid}", [s["id"] for s in sessions.build_sessions(state, now)["sessions"]])
-
-        events.close_session(state, f"vscode:{sid}", now)
-        closed = sessions.build_sessions(state, now)
-        self.assertNotIn(f"vscode:{sid}", [s["id"] for s in closed["sessions"]])
-
-        cfg_path = Path(os.environ["RINQ_HOME"]) / "config.json"
-        original = cfg_path.read_text() if cfg_path.exists() else None
-        cfg_path.write_text(json.dumps({"integrationOff": ["vscode"]}))
-        try:
-            hidden = sessions.build_sessions({}, now)
-            self.assertNotIn(f"vscode:{sid}", [s["id"] for s in hidden["sessions"]])
-        finally:
-            if original is None:
-                config.CONFIG_PATH.unlink(missing_ok=True)
-            else:
-                cfg_path.write_text(original)
-
-    def test_probe_parses_prefixes_dedupes_and_rejects_bad_rows(self) -> None:
-        import time
-        from rinq.remote_sessions import _sessions_from_probe, collect_remote_sessions
-
-        now = int(time.time())
-        sessions = _sessions_from_probe([self._claude_probe_entry(now)], "gpu-248", now)
-        self.assertEqual(len(sessions), 1)
-        self.assertTrue(sessions[0]["id"].startswith("gpu-248:claude:"))
-        self.assertEqual(sessions[0]["remote"], "gpu-248")
-        self.assertEqual(sessions[0]["project"], "lab")
-        self.assertEqual(sessions[0]["state"], "running")
-
-        # Hosts sharing one filesystem report the same transcript; the host
-        # with the freshest activity wins and only one row is shown.
-        remotes = [
-            {"id": "lab-240", "destination": "192.168.0.240"},
-            {"id": "lab-248", "destination": "192.168.0.248"},
-        ]
-        older = self._claude_probe_entry(now)
-        older["mtime"] = now - 600
-        merged, status = collect_remote_sessions(
-            remotes, now,
-            runner=lambda d: json.dumps([older if "248" in d else self._claude_probe_entry(now)]),
-        )
-        self.assertEqual(len(merged), 1)
-        self.assertTrue(merged[0]["id"].startswith("lab-240:"))
-        self.assertEqual(status, [{"id": "lab-240", "state": "ok"}, {"id": "lab-248", "state": "ok"}])
-
-        bad = self._claude_probe_entry(now)
-        bad["adapter"] = "unknown_tool"
-        self.assertEqual(_sessions_from_probe([bad], "h", now), [])
-        self.assertEqual(_sessions_from_probe(["not-a-dict"], "h", now), [])
-        self.assertEqual(_sessions_from_probe({"bad": 1}, "h", now), [])
-
-    def test_remote_config_normalizes_and_unreachable_hosts_degrade(self) -> None:
-        import time
-        from rinq.remote_sessions import (
-            PROBE_SCRIPT,
-            collect_remote_sessions,
-            normalize_remotes,
-        )
-
-        self.assertEqual(normalize_remotes(None), [])
-        self.assertEqual(
-            normalize_remotes(["192.168.0.248", {"id": "gpu-243", "destination": "192.168.0.243"}]),
-            [
-                {"id": "192.168.0.248", "destination": "192.168.0.248"},
-                {"id": "gpu-243", "destination": "192.168.0.243"},
-            ],
-        )
-        self.assertEqual(normalize_remotes([""]), [])
-        self.assertEqual(normalize_remotes([{"id": "x"}]), [])
-
-        def failing_runner(_destination: str) -> str:
-            raise OSError("no route to host")
-
-        now = int(time.time())
-        sessions, status = collect_remote_sessions(
-            [{"id": "gpu-240", "destination": "192.168.0.240"}], now, runner=failing_runner
-        )
-        self.assertEqual(sessions, [])
-        self.assertEqual(status, [{"id": "gpu-240", "state": "unreachable"}])
-        compile(PROBE_SCRIPT, "probe", "exec")
-
-    def test_remote_sessions_join_snapshot_and_close(self) -> None:
-        import time
-        from rinq import events, remote_sessions, sessions, state as state_mod
-        from rinq.remote_sessions import RemoteSessionRefresher
-
-        now = int(time.time())
-
-        # A local Claude Code session waiting on an AskUserQuestion: the turn
-        # normally ends with a success result, and the row must stay visible
-        # as waiting until the tool result arrives.
-        self._write_claude("-tmp-demo-q", "uuid-q", [
-            {"type": "user", "sessionId": "s-q", "cwd": "/tmp/demo-q", "timestamp": now - 120,
-             "message": {"role": "user", "content": [{"type": "text", "text": "choose an approach"}]}},
-            {"type": "assistant", "sessionId": "s-q", "cwd": "/tmp/demo-q", "timestamp": now - 60,
-             "message": {"model": "claude-x", "stop_reason": "end_turn", "content": [
-                 {"type": "text", "text": "Before I proceed:"},
-                 {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
-                     {"question": "Which approach?",
-                      "options": [{"label": "Option A"}, {"label": "Option B"}]}]}}]}},
-            {"type": "result", "sessionId": "s-q", "cwd": "/tmp/demo-q", "timestamp": now - 59,
-             "subtype": "success"},
-        ], now - 60)
-        snapshot = sessions.build_sessions({}, now)
-        asked = next(s for s in snapshot["sessions"] if s["id"] == "claude:s-q")
-        self.assertEqual(asked["state"], "waiting")
-        self.assertTrue(asked["isOpen"])
-        self.assertEqual(asked["question"]["text"], "Which approach?")
-        self.assertEqual(asked["question"]["options"], ["Option A", "Option B"])
-
-        probe = [self._claude_probe_entry(now)]
-        refresher = RemoteSessionRefresher()
-        try:
-            original = remote_sessions._refresher
-            remote_sessions._refresher = refresher
-            refresher._refresh_once = lambda: None  # keep the preloaded snapshot
-            with remote_sessions._refresher._lock:
-                remote_sessions._refresher._sessions = remote_sessions._sessions_from_probe(
-                    probe, "gpu-248", now
-                )
-                remote_sessions._refresher._status = [{"id": "gpu-248", "state": "ok"}]
-                remote_sessions._refresher._updatedAt = now
-
-            snapshot = sessions.build_sessions({}, now)
-            session = next(
-                s for s in snapshot["sessions"] if s["id"].startswith("gpu-248:claude:")
-            )
-            self.assertEqual(session["remote"], "gpu-248")
-            self.assertEqual(snapshot["remotes"], [{"id": "gpu-248", "state": "ok"}])
-
-            state = state_mod.blank_state()
-            events.apply_event(
-                state,
-                {"state": "closed", "title": "closed", "sessionId": session["id"]},
-                self.cfg,
-            )
-            closed = sessions.build_sessions(state, now)
-            self.assertNotIn(session["id"], [s["id"] for s in closed["sessions"]])
-
-            # An unreachable host keeps its last good sessions visible.
-            import rinq.config as config_mod
-            saved_load = config_mod.load_config
-            saved_collect = remote_sessions.collect_remote_sessions
-            config_mod.load_config = lambda: {
-                "sessionRemotes": [{"id": "gpu-248", "destination": "192.168.0.248"}]
-            }
-            remote_sessions.collect_remote_sessions = lambda *a, **k: (
-                [], [{"id": "gpu-248", "state": "unreachable"}]
-            )
-            try:
-                RemoteSessionRefresher._refresh_once(refresher)
-                with remote_sessions._refresher._lock:
-                    self.assertEqual(
-                        [s["id"] for s in refresher._sessions], [session["id"]]
-                    )
-                    self.assertEqual(
-                        refresher._status, [{"id": "gpu-248", "state": "unreachable"}]
-                    )
-            finally:
-                config_mod.load_config = saved_load
-                remote_sessions.collect_remote_sessions = saved_collect
-        finally:
-            remote_sessions._refresher = original
 
 
 if __name__ == "__main__":

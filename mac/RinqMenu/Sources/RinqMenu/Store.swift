@@ -5,14 +5,13 @@ final class Store: ObservableObject {
     @Published var status: Status?
     @Published var settings: SettingsInfo?
     @Published var usage: UsageSummary?
-    @Published var sessions: SessionSnapshot?
     @Published var alerts: [QuotaAlert] = []
     @Published var drafts: [String: String] = [:]
-    @Published var saving = false
+    @Published private var savingProviders: Set<String> = []
+    @Published private var saveErrors: [String: String] = [:]
 
     let port: Int
     private var alertMonitor: QuotaAlertMonitor
-    private var refreshingSessions = false
     private var base: String { "http://127.0.0.1:\(port)" }
 
     init(
@@ -23,57 +22,72 @@ final class Store: ObservableObject {
         alertMonitor = QuotaAlertMonitor(defaults: alertDefaults)
     }
 
+    private var settingsTask: Task<Void, Never>?
+    private var usageTask: Task<Void, Never>?
+    private var statusTask: Task<Bool, Never>?
+
+    /// Keep one read per endpoint in flight. Local indexing must not delay alerts.
     @discardableResult
     func refresh() async -> Bool {
-        async let s: Status? = fetch("/status")
-        async let c: SettingsInfo? = fetch("/config")
-        async let u: UsageSummary? = fetch("/usage")
-        async let sess: Void = refreshSessions()
-        let fetchedStatus = await s
-        status = fetchedStatus
-        settings = await c
-        usage = await u
-        await sess
-        guard let fetchedStatus else { return false }
-        let evaluation = alertMonitor.evaluate(rings: fetchedStatus.rings)
-        alerts = evaluation.active
-        return evaluation.shouldPresent
+        if settingsTask == nil {
+            settingsTask = Task {
+                let result: SettingsInfo? = await fetch("/config")
+                guard !Task.isCancelled else { return }
+                settings = result
+                settingsTask = nil
+            }
+        }
+        if usageTask == nil {
+            usageTask = Task {
+                usage = await fetch("/usage")
+                usageTask = nil
+            }
+        }
+        return await reloadStatus()
     }
 
-    /// Publish local activity independently of slow provider quota requests.
-    func refreshSessions() async {
-        guard !refreshingSessions else { return }
-        refreshingSessions = true
-        defer { refreshingSessions = false }
-        let snapshot: SessionSnapshot? = await fetch("/sessions", timeout: 5)
-        if !Task.isCancelled { sessions = snapshot }
-    }
-
-    /// Hide one session from Rinq. The daemon writes a tombstone; the agent
-    /// process or IDE chat itself keeps running.
-    func closeSession(_ id: String) async {
-        guard let url = URL(string: "\(base)/sessions/close"),
-              let data = try? JSONSerialization.data(withJSONObject: ["id": id]) else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = data
-        request.timeoutInterval = 10
-        _ = try? await URLSession.shared.data(for: request)
-        await refreshSessions()
+    /// Share the quota sample and evaluate its alert windows exactly once.
+    private func reloadStatus() async -> Bool {
+        if let statusTask { return await statusTask.value }
+        let task = Task {
+            let fetchedStatus: Status? = await fetch("/status")
+            guard !Task.isCancelled else { return false }
+            statusTask = nil
+            status = fetchedStatus
+            guard let fetchedStatus else { return false }
+            let evaluation = alertMonitor.evaluate(rings: fetchedStatus.rings)
+            alerts = evaluation.active
+            return evaluation.shouldPresent
+        }
+        statusTask = task
+        return await task.value
     }
 
     func keyDraft(_ id: String) -> String { drafts[id] ?? "" }
 
-    func setDraft(_ id: String, _ v: String) { drafts[id] = v }
+    func setDraft(_ id: String, _ v: String) {
+        drafts[id] = v
+        saveErrors[id] = nil
+    }
 
+    func isSaving(_ id: String) -> Bool { savingProviders.contains(id) }
+
+    func saveError(_ id: String) -> String? { saveErrors[id] }
+
+    /// Commit one key per provider and leave any later edits intact.
     func saveKey(_ id: String) async {
-        let key = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        saving = true
-        await patch(["keys": [id: key]])
-        drafts[id] = ""
-        saving = false
+        let draft = keyDraft(id)
+        let key = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, savingProviders.insert(id).inserted else { return }
+        defer { savingProviders.remove(id) }
+        saveErrors[id] = nil
+        let result = await patch(["keys": [id: key]])
+        guard keyDraft(id) == draft else { return }
+        if result != nil {
+            drafts[id] = ""
+        } else {
+            saveErrors[id] = "Save failed. Check the Rinq daemon and try again."
+        }
     }
 
     func clearKey(_ id: String) async {
@@ -85,18 +99,6 @@ final class Store: ObservableObject {
         await patch(["tracking": [id: on]])
     }
 
-    /// Cancel or resume monitoring for one local IDE.
-    func setIntegrationMonitored(_ id: String, _ on: Bool) async {
-        await patch(["monitored": [id: on]])
-    }
-
-    /// Rescan this Mac for local IDEs and republish the settings snapshot.
-    func refreshIntegrations() async {
-        if let rescan: SettingsInfo = await fetch("/config", timeout: 30) {
-            settings = rescan
-        }
-    }
-
     func saveRingOrder(_ ids: [String]) async {
         await patch(["ringOrder": ids])
     }
@@ -104,7 +106,7 @@ final class Store: ObservableObject {
     @discardableResult
     func dismissAlerts() -> Bool {
         guard !alerts.isEmpty else { return false }
-        alertMonitor.dismiss(alertIDs: Set(alerts.map(\.id)))
+        alertMonitor.dismiss(alerts: alerts)
         alerts = []
         return true
     }
@@ -118,18 +120,20 @@ final class Store: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         do {
-            let (respData, _) = try await URLSession.shared.data(for: req)
+            let (respData, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
             if let wrapped = try? JSONDecoder().decode(ConfigResponse.self, from: respData) {
+                // Reads started before the write may still contain the old configuration.
+                settingsTask?.cancel()
+                settingsTask = nil
+                statusTask?.cancel()
+                statusTask = nil
                 settings = wrapped.config
-                await reloadStatus()
+                _ = await reloadStatus()
                 return wrapped.config
             }
         } catch {}
         return nil
-    }
-
-    private func reloadStatus() async {
-        status = await fetch("/status")
     }
 
     private func fetch<T: Decodable>(_ path: String, timeout: TimeInterval = 60) async -> T? {

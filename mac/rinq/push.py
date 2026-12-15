@@ -19,18 +19,20 @@ def _post(url: str, fields: dict[str, str]) -> dict[str, Any]:
         return json.loads(resp.read().decode())
 
 
-def push_glance(cfg: dict, rings: list[dict], agents: dict) -> bool:
+def push_glance(cfg: dict, rings: list[dict]) -> bool:
     p = cfg.get("push", {})
     token, user = p.get("pushoverToken", ""), p.get("pushoverUser", "")
     if not token or not user:
         return False
-    codex = next((r for r in rings if r.get("id") == "codex-5h"), None)
+    codex = next((r for r in rings if r.get("id") == "codex-5h"), None) \
+        or next((r for r in rings if r.get("id") == "codex-week"), None)
     pct = codex.get("usedPercent") if codex else None
+    headline = f"{codex.get('label', 'Codex')} {pct}%" if isinstance(pct, int) else f"{len(rings)} rings tracked"
     fields = {
         "token": token,
         "user": user,
         "title": "Rinq",
-        "text": f"{agents.get('running', 0)} run · {agents.get('waiting', 0)} wait · {agents.get('doneToday', 0)} done",
+        "text": headline,
         "subtext": _subtext(rings),
     }
     if isinstance(pct, int):

@@ -16,6 +16,7 @@ VENDOR_META = {
     "codex": {"label": "ChatGPT / Codex", "accent": "blue", "kind": "subscription"},
     "minimax": {"label": "MiniMax Coding Plan", "accent": "orange", "kind": "subscription"},
     "deepseek": {"label": "DeepSeek", "accent": "teal", "kind": "balance"},
+    "openrouter": {"label": "OpenRouter", "accent": "indigo", "kind": "budget"},
     "openai": {"label": "OpenAI API spend", "accent": "green", "kind": "budget"},
     "anthropic": {"label": "Claude API (org)", "accent": "orange", "kind": "budget"},
     "moonshot": {"label": "Kimi (Moonshot)", "accent": "purple", "kind": "balance"},
@@ -40,6 +41,7 @@ def public_settings(cfg: dict) -> dict[str, Any]:
             "label": VENDOR_META[vid]["label"],
             "accent": VENDOR_META[vid]["accent"],
             "kind": VENDOR_META[vid]["kind"],
+            "supportsQuota": vid not in cfg_mod.UNSUPPORTED_QUOTA,
             # Quota tracking is on while a credential exists and the user has
             # not cancelled this vendor; hasCredential tells the two apart.
             "tracking": has and vid not in cancelled,
@@ -120,10 +122,5 @@ def connect_integration(integration_id: str) -> bool:
 
 
 def _all_ring_ids() -> list[str]:
-    value_ids = [
-        "codex-5h", "codex-week", "minimax-5h", "minimax-week",
-        "deepseek-balance", "openai-api", "anthropic-api",
-        "moonshot-balance", "zhipu-5h", "zhipu-week", "zhipu-balance",
-        "xiaomi-balance", "jina-balance",
-    ]
+    value_ids = cfg_mod.DEFAULT_CONFIG["ringOrder"]
     return value_ids + [f"{vendor}-status" for vendor in cfg_mod.VENDOR_IDS]

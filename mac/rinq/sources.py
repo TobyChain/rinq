@@ -43,6 +43,7 @@ def has_vendor_credential(cfg: dict, vendor: str) -> bool:
         "zhipu": "ZHIPU_API_KEY",
         "minimax": "MINIMAX_API_KEY",
         "openai": "OPENAI_ADMIN_KEY",
+        "openrouter": "OPENROUTER_API_KEY",
         "anthropic": "ANTHROPIC_ADMIN_KEY",
         "xiaomi": "XIAOMI_API_KEY",
         "jina": "JINA_API_KEY",

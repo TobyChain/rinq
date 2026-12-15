@@ -24,13 +24,12 @@ Rinq has two independent data paths:
 | Area | What changes |
 |---|---|
 | **Quota rings** | Provider windows, spend, and balances use a common `used / total` presentation; each provider is a row with its own ring on the right |
-| **Agent sessions** | Running / subagents running / waiting / idle state of local Claude Code, Codex, TraeX, OMP, and Pi sessions in an expanded session panel |
-| **Actionable alerts** | Exhausted, low, or rapidly consumed quota is highlighted; clicking the alert dismisses it until that condition clears |
+| **Actionable alerts** | Exhausted, low, or rapidly consumed quota is highlighted at warning, critical, or extreme level; clicking anywhere in the popover dismisses the alert and restores the compact layout |
 | **Local usage** | Daily and rolling-week input/output tokens are aggregated without storing prompts or responses |
 | **Daily inspection** | Hovering a day shows its input and output counts in one-decimal K/M/B units |
 | **Apple surfaces** | macOS menu bar, iPhone, iPad, Apple Watch, iOS widget, and watchOS complication share the same ring model |
 | **Provider controls** | Credentials, connection state, per-vendor tracking cancellation, reference totals, and ring order are managed locally |
-| **IDE integrations** | Detect installed coding IDEs and monitor their structured local usage, with a per-IDE switch and a manual rescan |
+| **IDE integrations** | The daemon reports detected coding IDEs and available local usage counters |
 
 ## How It Works
 
@@ -71,9 +70,9 @@ cd rinq
 
 The installer copies the runtime to `~/.rinq`, installs `~/.local/bin/rinq`, builds the native menu-bar app, and registers both the daemon and menu app with launchd. A checkout install is never modified by the DMG app; to hand daemon management over to the app, remove `~/.rinq/libexec` and relaunch the app. Click the Rinq menu-bar icon to open the popover.
 
-The popover contains:
+Hover to preview the most recent snapshot. Click the icon to pin the popover and refresh. The popover contains:
 
-- **Rings:** configured quotas, reset windows, and dismissible alerts.
+- **Rings:** usage and limits on the left, remaining quota and reset times on the right. The percentage inside each ring is the share used. Click inside the popover to acknowledge alerts.
 - **Usage:** today, rolling week, per-day input/output, and per-app totals.
 - **Providers:** local credentials, automatic activation, per-vendor tracking cancellation, and drag-to-reorder.
 
@@ -89,23 +88,28 @@ git pull --ff-only
 ./install.sh
 ```
 
-The daemon listens on `127.0.0.1:7788` by default. Useful local endpoints are `/status`, `/sessions`, `/usage`, and `/config`.
+The daemon listens on `127.0.0.1:7788` by default. Useful local endpoints are `/status`, `/usage`, and `/config`.
 
 ## Provider Quotas
 
 | Provider | Displayed data | Credential source |
 |---|---|---|
-| ChatGPT / Codex | 5-hour and weekly windows | Local Codex login |
+| ChatGPT / Codex | 5-hour and/or weekly windows (Pro plans may only expose weekly) | Local Codex login |
 | MiniMax | Coding Plan 5-hour and weekly windows | API key or cc-switch |
 | OpenAI API | Organization spend | Admin API key |
 | DeepSeek | Balance | API key or cc-switch |
 | Kimi / Moonshot | Balance | API key |
 | GLM / Zhipu | Coding-plan windows, or prepaid balance | API key |
 | Jina AI | Shared token pool remaining | API key |
-| Xiaomi MiMo | Not supported yet | API key |
-| Claude API | Not supported yet | Admin API key |
+| OpenRouter (macOS) | Remaining USD budget for a limited key | Regular API key or `OPENROUTER_API_KEY` |
+| Xiaomi MiMo | No live quota adapter | No key needed |
+| Claude API | No live quota adapter | No key needed |
 
-Saving an API key or detecting a supported account activates the provider automatically. Each Providers row ends in a switch: green tracks the provider, gray stops it, and a provider without a credential cannot be switched on. Switching off keeps the credential, stops fetching the vendor, and hides its rings; saving a new key switches it back on. Clicking anywhere on a provider row expands its key field. Providers without a usable credential are hidden. Balance rings use the configured `balanceFull` value as their reference total. GLM coding-plan keys show rolling 5-hour and weekly request windows; pay-as-you-go keys fall back to a prepaid balance. Jina reports its shared Embeddings/Reranker/Reader/Search token pool; its dashboard host is `hosts.jina` / `JINA_DASHBOARD_HOST` (default `embeddings-dashboard-api.jinaai.cn`, use `embeddings-dashboard-api.jina.ai` for the international host). Xiaomi MiMo and Claude API have no implemented live-quota route yet and show an explicit "Not supported" card when a credential is present. ChatGPT/Codex relies on an unofficial subscription endpoint and is intended for self-built or sideloaded apps, not App Store distribution.
+The macOS Providers tab separates supported quota sources from unavailable integrations. Codex uses its local login. Saving a key activates tracking; switching it off retains the credential and hides its rings. Only the Rings tab hides providers without credentials.
+
+OpenRouter uses the [official key endpoint](https://openrouter.ai/openapi.json) and shows the spending limit on the current key. Use a regular key with a spending limit, never a management key. A key without a cap shows an explanatory status instead of a percentage. Other workspace limits can still apply.
+
+Balance rings use the configured `balanceFull` value as their reference total. GLM coding-plan keys show rolling 5-hour and weekly request windows; pay-as-you-go keys fall back to a prepaid balance. Jina reports its shared Embeddings/Reranker/Reader/Search token pool; its dashboard host is `hosts.jina` / `JINA_DASHBOARD_HOST` (default `embeddings-dashboard-api.jinaai.cn`, use `embeddings-dashboard-api.jina.ai` for the international host). Xiaomi MiMo and Claude API have no implemented live-quota route yet and show an explicit "Not supported" card when a credential is present. ChatGPT/Codex relies on an unofficial subscription endpoint and is intended for self-built or sideloaded apps, not App Store distribution.
 
 ## Local Token Usage
 
@@ -121,11 +125,9 @@ Default locations:
 
 Rinq honors `CODEX_HOME`, `TRAE_HOME`, `TRAECLI_HOME`, `CLAUDE_CONFIG_DIR`, `ZCODE_HOME`, OMP's `PI_CODING_AGENT_DIR`, and Pi's `PI_AGENT_DIR`. Use `usage.extraSources` when a supported agent stores JSONL logs elsewhere. The incremental index lives at `~/.rinq/usage.sqlite3`; the default lookback is seven days.
 
-## Live Agent Sessions
+## Agent Hooks
 
-The Rings tab and the web dashboard show open terminal-agent sessions from Claude Code, Codex, TraeX, OMP, and Pi. Sessions are grouped by CLI and ordered as running, subagents running, waiting, and idling; each row includes project, model, working path, latest summary, and update time. Closed sessions disappear after `SessionEnd`; without a close hook, idle/waiting activity remains visible for up to ten minutes, with a fifteen-minute grace period for running shell commands and subagents. Visibility is inferred from logs rather than terminal-process inspection. The snapshot is served at `GET /sessions` and rebuilt in memory from transcript tails; Rinq never persists prompt or assistant text (see [the schema contract](schema/status.md#local-agent-sessions)).
-
-State is inferred from transcript activity (open tool calls, turn completion, errors) with short grace windows, so it works without any client configuration. Claude Code and TraeX notification hooks report waiting directly. Codex notify reports turn completion; its other states use transcript inference:
+Agent hooks can send `waiting`, `completed`, and `failed` events to the local daemon, which forwards them as Pushover notifications when push is configured. No session state is stored, and prompt or reply text is never persisted. The event states `started`, `running`, `subagents_running`, `idle`, and `closed` are accepted and ignored.
 
 | Agent | Hook file | Install location |
 |---|---|---|
@@ -133,11 +135,9 @@ State is inferred from transcript activity (open tool calls, turn completion, er
 | Codex CLI | [hooks/codex.notify.toml.snippet](hooks/codex.notify.toml.snippet) | add the `notify` line to `~/.codex/config.toml` |
 | TraeX | [hooks/traex.hooks.json](hooks/traex.hooks.json) | TraeX hooks configuration |
 
-Hooks POST to the local daemon only. Only lifecycle state and safe metadata are persisted; prompt, reply, title and detail text are excluded. Hooks overlay log-derived state for a few minutes, and `SessionEnd` removes the session from the open list. The native popover and web panel refresh sessions independently every two seconds; log scans are cached for five seconds and hooks invalidate that cache. You can also record an event manually with `rinq push --state waiting --title "review needed" --session-id claude:abc --cwd ~/code/x`.
+You can also record an event manually with `rinq push --state waiting --title "review needed"`.
 
-The macOS Providers tab also lists detected coding IDEs. That section is about local usage monitoring only, which is separate from the provider quota monitoring above it: a row shows **usage tracked** when Rinq indexes the IDE's structured local logs, and a switch turns that monitoring on or off. Rows also show the detected version, marking an update when the tool cached a newer release locally. Rinq cannot sign a local CLI or IDE in, so it never asks for a vendor password, reads browser cookies, or copies encrypted client credentials into `~/.rinq/config.json`.
-
-The Providers tab lists detected IDEs, each with a switch and a **Refresh** button that rescans this Mac. Switching an IDE off stops Rinq from probing it, so none of its files are read; its row shrinks to a single line and the switch turns it back on. Integration support is capability-aware. ZCode currently exposes local OAuth/plan metadata and structured token usage; its entitlement endpoint does not by itself provide a valid used/remaining ring. MiMo Code/Desktop and Trae CN are detected when installed, while their personal subscription balances remain `unknown` until a stable official usage interface is available. The same policy applies to Copilot, Cursor, Windsurf, Gemini Code Assist, Zed, Cline, Roo Code, and Kilo Code.
+The daemon reports detected IDEs via `/integrations` and `/config`. The macOS Providers tab is for provider quotas only. Detection, local usage indexing, and live quota access are separate capabilities.
 
 ## Configuration
 

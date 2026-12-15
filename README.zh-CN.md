@@ -24,8 +24,7 @@ Rinq 包含两条相互独立的数据路径：
 | 能力 | 作用 |
 |---|---|
 | **额度圆环** | 每条厂商横栏右侧显示独立圆环，以 `used / total` 呈现订阅时间窗、消费金额和余额 |
-| **Agent 会话** | 按 CLI 分组展示运行、子 Agent 运行、等待和空闲状态，以及项目、模型、路径和最近摘要 |
-| **可处理的告警** | 标记额度耗尽、低余额和短时快速消耗；点击告警后隐藏，直到该额度状态恢复 |
+| **可处理的告警** | 标记额度耗尽、低余额和 5/15/30 分钟快速消耗，并按 warning、critical、extreme 分级；点击弹窗任意位置后隐藏并恢复紧凑布局，直到该额度状态恢复 |
 | **本地用量** | 汇总每天和滚动一周的 input/output tokens，不保存 prompt 或响应正文 |
 | **逐日查看** | 悬停每日柱组，以保留一位小数的 K/M/B 单位显示当天 input/output |
 | **Apple 多端** | macOS 菜单栏、iPhone、iPad、Apple Watch、iOS 小组件和 watchOS complication 共享同一套圆环模型 |
@@ -70,9 +69,9 @@ cd rinq
 
 安装脚本会把运行时代码复制到 `~/.rinq`，安装 `~/.local/bin/rinq`，构建原生菜单栏应用，并将 daemon 与菜单应用注册为 launchd 服务。仓库安装不会被 DMG 应用修改；若想让应用接管 daemon 管理，删除 `~/.rinq/libexec` 后重新启动应用即可。点击菜单栏中的 Rinq 图标即可打开弹窗。
 
-弹窗包含三个页面：
+悬停图标预览最近一次数据，点击图标固定弹窗并刷新。弹窗包含三个页面：
 
-- **Rings**：每个 provider 一条横栏、右侧独立圆环，显示重置时间窗和可点击消除的告警；横栏上方是本地 Agent 会话状态条（运行中、等待审批、空闲）。
+- **Rings**：每行左侧显示厂商和已用量，右侧显示剩余额度和重置时间。圆环内的百分比代表已用比例。点击弹窗可确认告警。
 - **Usage**：显示今日、滚动一周、逐日 input/output 和分应用汇总。
 - **Providers**：管理本地凭据、自动激活状态、按厂商取消额度跟踪和拖拽排序。
 
@@ -91,17 +90,22 @@ daemon 默认监听 `127.0.0.1:7788`。主要本地接口为 `/status`、`/usage
 
 | 厂商 | 显示内容 | 凭据来源 |
 |---|---|---|
-| ChatGPT / Codex | 5 小时和周限额 | 本地 Codex 登录 |
+| ChatGPT / Codex | 5 小时和/或周限额（Pro 套餐可能只有周限额） | 本地 Codex 登录 |
 | MiniMax | Coding Plan 5 小时和周限额 | API Key 或 cc-switch |
 | OpenAI API | 组织级消费金额 | Admin API Key |
 | DeepSeek | 余额 | API Key 或 cc-switch |
 | Kimi / Moonshot | 余额 | API Key |
 | GLM / 智谱 | Coding Plan 限额，或预付余额 | API Key |
 | Jina AI | 共享 token 池剩余量 | API Key |
-| 小米 MiMo | 暂不支持 | API Key |
-| Claude API | 暂不支持 | Admin API Key |
+| OpenRouter（macOS） | 当前密钥的美元预算和剩余额度 | 普通 API Key 或 `OPENROUTER_API_KEY` |
+| 小米 MiMo | 暂无采集适配 | 无需提供 |
+| Claude API | 暂无采集适配 | 无需提供 |
 
-保存 API key 或检测到受支持的账户后，厂商自动激活。每个厂商行末尾是一个开关：绿色表示正在跟踪，灰色表示已停止，没有凭据的厂商无法打开。关闭后凭据保留，Rinq 停止抓取该厂商并隐藏其圆环；重新保存 key 会重新打开。点击厂商行任意位置即可展开 key 输入框。没有可用凭据的厂商不会显示。余额类圆环使用配置中的 `balanceFull` 作为参考总额。GLM 的 Coding Plan Key 显示滚动的 5 小时和周请求限额，按量付费 Key 则回退为预付余额。Jina 显示其 Embeddings/Reranker/Reader/Search 共享 token 池；dashboard 主机由 `hosts.jina` 或 `JINA_DASHBOARD_HOST` 配置（默认 `embeddings-dashboard-api.jinaai.cn`，国际站用 `embeddings-dashboard-api.jina.ai`）。小米 MiMo 和 Claude API 暂无可用的实时额度接口，存在凭据时显示明确的“暂不支持”卡片。ChatGPT/Codex 依赖非官方订阅接口，仅适用于自行构建或侧载的应用，不应进入 App Store 构建。
+macOS 的 Providers 按采集能力分组。Codex 读取本地登录。保存密钥后自动跟踪，关闭跟踪保留凭据并隐藏对应圆环。缺少凭据的厂商仍可在 Providers 查看。
+
+OpenRouter 使用[官方接口](https://openrouter.ai/openapi.json)查询当前密钥的预算。请使用设置了消费上限的普通密钥，无需提供管理密钥。未设置上限时仅显示说明。当前密钥的预算与账户余额、工作区限制各自独立。
+
+余额类圆环使用配置中的 `balanceFull` 作为参考总额。GLM 的 Coding Plan Key 显示滚动的 5 小时和周请求限额，按量付费 Key 则回退为预付余额。Jina 显示其 Embeddings/Reranker/Reader/Search 共享 token 池；dashboard 主机由 `hosts.jina` 或 `JINA_DASHBOARD_HOST` 配置（默认 `embeddings-dashboard-api.jinaai.cn`，国际站用 `embeddings-dashboard-api.jina.ai`）。小米 MiMo 和 Claude API 暂无可用的实时额度接口，存在凭据时显示明确的“暂不支持”卡片。ChatGPT/Codex 依赖非官方订阅接口，仅适用于自行构建或侧载的应用，不应进入 App Store 构建。
 
 ## 本地 token 用量
 
@@ -117,11 +121,9 @@ macOS Usage 页面读取原生本地 Agent 产生的结构化 token 计数。它
 
 Rinq 支持 `CODEX_HOME`、`TRAE_HOME`、`TRAECLI_HOME`、`CLAUDE_CONFIG_DIR`、`ZCODE_HOME`、OMP 的 `PI_CODING_AGENT_DIR` 和 Pi 的 `PI_AGENT_DIR`。如果受支持的 Agent 将 JSONL 日志存放在其他目录，可配置 `usage.extraSources`。增量索引位于 `~/.rinq/usage.sqlite3`，默认查看最近 7 天。
 
-## 实时 Agent 会话
+## Agent Hook 通知
 
-Rings 页面和网页 dashboard 顶部展示 Claude Code、Codex、TraeX、OMP、Pi 仍打开的终端会话。会话先按 CLI 分组，再按运行中、子 Agent 运行中、等待审批、空闲排序；每行显示项目、模型、工作目录、最近摘要和更新时间。收到 `SessionEnd` 后会话自动消失；没有关闭 hook 时，空闲或等待活动最多保留 10 分钟，运行中的 shell 和子 Agent 有 15 分钟宽限期；这时依据日志推断可见性，不检查终端进程。数据由 `GET /sessions` 提供，只在内存中从日志尾部重建，Rinq 不持久化任何 prompt 或助手回复（见[状态契约](schema/status.md#local-agent-sessions)）。
-
-不装 hook 时，状态依据日志活动（未闭合的工具调用、回合结束、错误）和短宽限时间推断。Claude Code 和 TraeX 的通知 hook 可直接上报等待状态；Codex notify 只上报回合完成，其余状态仍依据日志推断：
+Agent hook 可以把 `waiting`、`completed`、`failed` 事件发送到本机 daemon，配置了 Pushover 时由 daemon 转发通知。Rinq 不保存会话状态，也不持久化 prompt 或回复正文。`started`、`running`、`subagents_running`、`idle`、`closed` 这些状态会被接受并忽略。
 
 | Agent | Hook 文件 | 安装位置 |
 |---|---|---|
@@ -129,9 +131,9 @@ Rings 页面和网页 dashboard 顶部展示 Claude Code、Codex、TraeX、OMP�
 | Codex CLI | [hooks/codex.notify.toml.snippet](hooks/codex.notify.toml.snippet) | 将 `notify` 行加入 `~/.codex/config.toml` |
 | TraeX | [hooks/traex.hooks.json](hooks/traex.hooks.json) | TraeX hooks 配置 |
 
-Hook 只向本机 daemon 发送事件，只持久化生命周期状态和安全元数据，不保存 prompt、回复、title 或 detail 文本。`SessionEnd` 会清除打开会话。原生弹窗和网页面板每 2 秒独立刷新会话，日志扫描缓存 5 秒，hook 事件会立即使缓存失效。也可以手动记录：`rinq push --state waiting --title "review needed" --session-id claude:abc --cwd ~/code/x`。
+也可以手动记录：`rinq push --state waiting --title "review needed"`。
 
-Providers 页面列出检测到的 IDE，这一栏只管本地用量监控，与上面的厂商额度监控是两件事：Rinq 能索引该 IDE 的本地结构化日志时显示 **usage tracked**，每行带一个开关，右上角的 **Refresh** 按钮会重新扫描本机。关闭开关后 Rinq 不再探测该 IDE，不读取它的任何文件，行会压缩成一行身份信息，重新打开即可恢复。每行还会显示检测到的版本号，工具本地缓存了更新的版本时会标出 update。Rinq 无法替本地 CLI 或 IDE 登录，因此不提供跳转按钮。集成能力按证据分级：ZCode 当前可以读取本地 OAuth/套餐状态和结构化 token 用量，但套餐 entitlement 本身不能作为已用/剩余额度圆环；MiMo Code/Desktop 和 Trae CN 可以检测安装状态，个人订阅余额在厂商提供稳定官方接口前保持 `unknown`。Copilot、Cursor、Windsurf、Gemini Code Assist、Zed、Cline、Roo Code 和 Kilo Code 也遵循同一规则，不从套餐价格、网页文字、浏览器 Cookie 或未公开接口推断实时剩余额度。
+本地服务通过 `/integrations` 和 `/config` 返回已检测到的 IDE。macOS 的 Providers 展示厂商额度。检测到安装、能统计本地用量、能读取实时额度是三种独立能力。
 
 ## 配置
 

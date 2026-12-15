@@ -38,51 +38,6 @@ struct Status: Codable {
     let updatedAt: Int?
 }
 
-/// A question the agent is waiting on (e.g. an unanswered AskUserQuestion).
-/// Rebuilt in memory on every scan; never persisted.
-struct SessionQuestion: Codable, Hashable {
-    let text: String
-    let options: [String]
-}
-
-struct AgentSession: Codable, Identifiable, Hashable {
-    let id: String
-    let app: String
-    let adapter: String?
-    let project: String?
-    let cwd: String?
-    let model: String?
-    let provider: String?
-    let state: String
-    let isOpen: Bool?
-    let subagentCount: Int?
-    let summary: String?
-    let startedAt: Int?
-    let updatedAt: Int?
-    let source: String?
-    let question: SessionQuestion?
-    /// SSH host id when the session runs on a monitored remote machine.
-    let remote: String?
-}
-
-struct SessionCounts: Codable, Hashable {
-    let running: Int
-    let subagentsRunning: Int?
-    let waiting: Int
-    let idle: Int?
-    let active: Int?
-    let open: Int?
-    let doneToday: Int?
-    let failedToday: Int?
-}
-
-struct SessionSnapshot: Codable {
-    let version: Int?
-    let updatedAt: Int?
-    let sessions: [AgentSession]
-    let counts: SessionCounts?
-}
-
 struct VendorInfo: Codable, Identifiable, Hashable {
     let id: String
     let label: String
@@ -91,61 +46,19 @@ struct VendorInfo: Codable, Identifiable, Hashable {
     let tracking: Bool
     let hasCredential: Bool
     let hasKeySet: Bool
+    var supportsQuota: Bool? = nil
+
+    /// Older daemons omit capability metadata for their two placeholder rows.
+    var canReadQuota: Bool { supportsQuota ?? (id != "anthropic" && id != "xiaomi") }
 
     /// True when a credential is available but the user cancelled quota
     /// tracking for this vendor.
     var trackingCancelled: Bool { hasCredential && !tracking }
 }
 
-struct IntegrationInfo: Codable, Identifiable, Hashable {
-    let id: String
-    let label: String
-    let vendor: String
-    let monitored: Bool
-    let installed: Bool
-    let configured: Bool
-    let running: Bool
-    let version: String?
-    let bundleId: String?
-    let appPath: String?
-    let usageAvailable: Bool
-    let usageAdapter: String?
-    let authMethod: String
-    let authState: String
-    let planState: String
-    let planReasons: [String]
-    let quotaState: String
-    let usageSupport: String?
-    let quotaSupport: String?
-    let connectURL: String
-    /// Newest release the tool itself recorded locally, and whether it is
-    /// newer than the installed one. Both are absent when Rinq cannot tell.
-    let latestVersion: String?
-    let updateAvailable: Bool?
-
-    /// Detected IDEs are listed, and so are cancelled ones: their row is the
-    /// only place monitoring can be resumed.
-    var isListed: Bool {
-        !monitored || installed || configured || running || usageAvailable
-    }
-
-}
-
 struct SettingsInfo: Codable {
     let ringOrder: [String]
     let vendors: [VendorInfo]
-    let integrations: [IntegrationInfo]
-
-    enum CodingKeys: String, CodingKey {
-        case ringOrder, vendors, integrations
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        ringOrder = try container.decode([String].self, forKey: .ringOrder)
-        vendors = try container.decode([VendorInfo].self, forKey: .vendors)
-        integrations = try container.decodeIfPresent([IntegrationInfo].self, forKey: .integrations) ?? []
-    }
 }
 
 struct UsageDay: Codable, Identifiable, Hashable {
@@ -226,9 +139,6 @@ struct PopoverLayout: Equatable {
     // Provider rows replace the former concentric-ring visualization: each
     // ring is drawn at the trailing edge of its own row.
     static let providerRowHeight: CGFloat = 50
-    static let agentHeaderHeight: CGFloat = 42
-    static let agentSessionRowHeight: CGFloat = 72
-    static let maxAgentRows = 5
     static let emptyRowsHeight: CGFloat = 72
 
     let width: CGFloat
@@ -239,38 +149,27 @@ struct PopoverLayout: Equatable {
     static func make(
         rings: [Ring],
         visibleScreenSize: CGSize,
-        hasAlerts: Bool = false,
-        showsAgentStrip: Bool = false,
-        agentSessionCount: Int = 0
+        hasAlerts: Bool = false
     ) -> PopoverLayout {
         make(
             ringCount: rings.count,
             visibleScreenSize: visibleScreenSize,
-            hasAlerts: hasAlerts,
-            showsAgentStrip: showsAgentStrip,
-            agentSessionCount: agentSessionCount
+            hasAlerts: hasAlerts
         )
     }
 
     static func make(
         ringCount: Int,
         visibleScreenSize: CGSize,
-        hasAlerts: Bool = false,
-        showsAgentStrip: Bool = false,
-        agentSessionCount: Int = 0
+        hasAlerts: Bool = false
     ) -> PopoverLayout {
         let width = min(480, max(360, visibleScreenSize.width - 32))
         // NSPopover adds roughly 28 pt for its arrow and outer frame; reserve
         // it so the expanded popup remains inside the visible screen.
         let maxHeight = max(1, floor(visibleScreenSize.height * 0.62) - 28)
-        let visibleAgentRows = min(max(agentSessionCount, showsAgentStrip ? 1 : 0), maxAgentRows)
-        let agentHeight = visibleAgentRows > 0
-            ? agentHeaderHeight + CGFloat(visibleAgentRows) * agentSessionRowHeight + 8
-            : 0
         let chrome: CGFloat = 98
             + footerHeight
             + (hasAlerts ? alertSlotHeight : 0)
-            + agentHeight
         let rowsHeight = ringCount > 0
             ? CGFloat(ringCount) * providerRowHeight
             : emptyRowsHeight
@@ -295,7 +194,9 @@ struct PopoverAlertLayoutState: Equatable {
     }
 
     mutating func observe(hasAlerts: Bool) {
-        if hasAlerts { reservesAlertSpace = true }
+        // Follow the current alert state in both directions so dismissing an
+        // alert restores the compact layout instead of leaving an empty slot.
+        reservesAlertSpace = hasAlerts
     }
 }
 
