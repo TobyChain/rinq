@@ -35,7 +35,9 @@ its own trailing ring; iOS/watchOS retain their shared native ring views.
 ## Local agent path
 
 `mac/rinq/usage.py` indexes structured token counts and source metadata in
-SQLite. It supports Codex, TraeX, Claude Code, ZCode, OMP, and Pi. Conversation
+SQLite. The index keeps 31 days of counters. `/usage` reports totals from the
+start of the local calendar month through today alongside the configured
+rolling window. It supports Codex, TraeX, Claude Code, ZCode, OMP, and Pi. Conversation
 content is excluded from that index. Rinq does not scan or display agent
 sessions.
 

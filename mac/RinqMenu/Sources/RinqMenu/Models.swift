@@ -99,7 +99,8 @@ struct UsageSummary: Codable {
     let version: Int
     let updatedAt: Int?
     let today: UsageTotalsWithDate
-    let week: UsageWeek
+    let week: UsagePeriod
+    let month: UsagePeriod?
     let daily: [UsageDay]
     let apps: [UsageApp]
     let sources: [UsageSourceStatus]
@@ -118,7 +119,7 @@ struct UsageTotalsWithDate: Codable {
     var inputOutputTokens: Int { inputTokens + outputTokens }
 }
 
-struct UsageWeek: Codable {
+struct UsagePeriod: Codable {
     let startDate: String
     let endDate: String
     let inputTokens: Int

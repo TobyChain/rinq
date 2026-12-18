@@ -16,6 +16,13 @@ struct UsageView: View {
                                      input: usage.week.inputTokens,
                                      output: usage.week.outputTokens,
                                      requests: usage.week.requests)
+                    if let month = usage.month {
+                        UsageSummaryCard(title: "This month",
+                                         subtitle: "\(month.startDate) – \(month.endDate)",
+                                         input: month.inputTokens,
+                                         output: month.outputTokens,
+                                         requests: month.requests)
+                    }
                     DailyUsageView(days: usage.daily)
                     AppUsageView(apps: usage.apps)
                     UsageSourcesView(sources: usage.sources)

@@ -25,7 +25,7 @@ Rinq 包含两条相互独立的数据路径：
 |---|---|
 | **额度圆环** | 每条厂商横栏右侧显示独立圆环，以 `used / total` 呈现订阅时间窗、消费金额和余额 |
 | **可处理的告警** | 标记额度耗尽、低余额和 5/15/30 分钟快速消耗，并按 warning、critical、extreme 分级；点击弹窗任意位置后隐藏并恢复紧凑布局，直到该额度状态恢复 |
-| **本地用量** | 汇总每天和滚动一周的 input/output tokens，不保存 prompt 或响应正文 |
+| **本地用量** | 汇总今日、滚动一周和本月的输入与输出 token，不保存 prompt 或响应正文 |
 | **逐日查看** | 悬停每日柱组，以保留一位小数的 K/M/B 单位显示当天 input/output |
 | **Apple 多端** | macOS 菜单栏、iPhone、iPad、Apple Watch、iOS 小组件和 watchOS complication 共享同一套圆环模型 |
 | **厂商控制** | 在本机管理凭据、连接状态、按厂商取消额度跟踪、参考总额和圆环顺序 |
@@ -72,7 +72,7 @@ cd rinq
 悬停图标预览最近一次数据，点击图标固定弹窗并刷新。弹窗包含三个页面：
 
 - **Rings**：每行左侧显示厂商和已用量，右侧显示剩余额度和重置时间。圆环内的百分比代表已用比例。点击弹窗可确认告警。
-- **Usage**：显示今日、滚动一周、逐日 input/output 和分应用汇总。
+- **Usage**：显示今日、滚动一周和本月用量，以及每日和各应用的输入、输出 token。
 - **Providers**：管理本地凭据、自动激活状态、按厂商取消额度跟踪和拖拽排序。
 
 弹窗底部的 footer 有一个 **Quit Rinq** 按钮，用于退出菜单栏应用。弹窗打开后若 10 秒内无交互会自动收起；在其中点击、滚动、按键或移动指针都会重置计时，存在活动告警时保持展开直到被确认。
@@ -119,7 +119,7 @@ macOS Usage 页面读取原生本地 Agent 产生的结构化 token 计数。它
 - OMP / oh-my-pi：`~/.omp/agent/sessions`
 - Pi：`~/.pi/agent/sessions`
 
-Rinq 支持 `CODEX_HOME`、`TRAE_HOME`、`TRAECLI_HOME`、`CLAUDE_CONFIG_DIR`、`ZCODE_HOME`、OMP 的 `PI_CODING_AGENT_DIR` 和 Pi 的 `PI_AGENT_DIR`。如果受支持的 Agent 将 JSONL 日志存放在其他目录，可配置 `usage.extraSources`。增量索引位于 `~/.rinq/usage.sqlite3`，默认查看最近 7 天。
+Rinq 支持 `CODEX_HOME`、`TRAE_HOME`、`TRAECLI_HOME`、`CLAUDE_CONFIG_DIR`、`ZCODE_HOME`、OMP 的 `PI_CODING_AGENT_DIR` 和 Pi 的 `PI_AGENT_DIR`。如果受支持的 Agent 将 JSONL 日志存放在其他目录，可配置 `usage.extraSources`。增量索引位于 `~/.rinq/usage.sqlite3`，保留最近 31 天的计数。每日图表和分应用汇总默认查看最近 7 天。
 
 ## Agent Hook 通知
 

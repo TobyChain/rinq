@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -19,6 +20,8 @@ from .config import HOME, ensure_dirs, load_config
 
 USAGE_DB_PATH = HOME / "usage.sqlite3"
 DEFAULT_SCAN_DAYS = 7
+MAX_SCAN_DAYS = 31
+MONTHLY_INDEX_VERSION = 1
 _LOCK = threading.Lock()
 
 
@@ -67,30 +70,45 @@ def discover_sources(extra_sources: list[dict[str, str]] | None = None) -> list[
 
 
 def build_usage_summary(now: datetime | None = None) -> dict[str, Any]:
-    """Refresh the incremental index and return today plus rolling 7-day usage."""
-    local_now = (now or datetime.now().astimezone()).astimezone()
+    """Refresh the index and return current-month and recent usage."""
+    today = (now or datetime.now()).astimezone().date()
     cfg = load_config()
     usage_cfg = cfg.get("usage")
     usage_cfg = usage_cfg if isinstance(usage_cfg, dict) else {}
     try:
-        lookback_days = max(1, min(31, int(usage_cfg.get("lookbackDays", DEFAULT_SCAN_DAYS))))
+        lookback_days = max(1, min(MAX_SCAN_DAYS, int(usage_cfg.get("lookbackDays", DEFAULT_SCAN_DAYS))))
     except (TypeError, ValueError):
         lookback_days = DEFAULT_SCAN_DAYS
     extra_sources = usage_cfg.get("extraSources")
     extra_sources = extra_sources if isinstance(extra_sources, list) else []
-    first_day = local_now.date() - timedelta(days=lookback_days - 1)
+    first_day = today - timedelta(days=lookback_days - 1)
+    month_start = today.replace(day=1)
+    index_start = today - timedelta(days=MAX_SCAN_DAYS - 1)
+    first_date, month_date, end_date = first_day.isoformat(), month_start.isoformat(), today.isoformat()
     with _LOCK:
         ensure_dirs()
         with sqlite3.connect(USAGE_DB_PATH) as db:
             _ensure_schema(db)
             sources = discover_sources(extra_sources)
+            # Older indexes advanced file offsets past events outside the short lookback.
+            backfill = db.execute("PRAGMA user_version").fetchone()[0] < MONTHLY_INDEX_VERSION
             for source in sources:
-                _scan_source(db, source, first_day, local_now.tzinfo)
-            db.execute("DELETE FROM usage_events WHERE local_date < ?", (first_day.isoformat(),))
+                _scan_source(db, source, index_start, backfill)
+            db.execute("DELETE FROM usage_events WHERE local_date < ?", (index_start.isoformat(),))
+            if backfill:
+                db.execute(f"PRAGMA user_version = {MONTHLY_INDEX_VERSION}")
             db.commit()
-            native_rows = _event_rows(db, first_day)
-        cc_rows = _cc_switch_rows(first_day, local_now.tzinfo, native_rows)
-        return _summarize(native_rows + cc_rows, sources, local_now.date(), first_day, lookback_days)
+            native_rows = _event_rows(db, min(first_day, month_start))
+        recent_rows = [row for row in native_rows if first_date <= row["date"] <= end_date]
+        month_rows = [row for row in native_rows if month_date <= row["date"] <= end_date]
+        recent_rows += _cc_switch_rows(first_day, today, recent_rows)
+        month_rows += _cc_switch_rows(month_start, today, month_rows)
+        summary = _summarize(recent_rows, sources, today, first_day, lookback_days)
+        month_totals = _totals()
+        for row in month_rows:
+            _add(month_totals, row)
+        summary["month"] = {"startDate": month_date, "endDate": end_date, **month_totals}
+        return summary
 
 
 def _env_path(name: str, fallback: Path) -> Path:
@@ -126,10 +144,10 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
 
 
 def _scan_source(
-    db: sqlite3.Connection, source: UsageSource, first_day: date, local_tz: Any
+    db: sqlite3.Connection, source: UsageSource, first_day: date, backfill: bool
 ) -> None:
     """Scan new bytes from recent JSONL files under one source root."""
-    cutoff = datetime.combine(first_day, time.min, local_tz).timestamp() - 86400
+    cutoff = datetime.combine(first_day, time.min).timestamp() - 86400
     for path in source.root.rglob("*.jsonl"):
         try:
             stat = path.stat()
@@ -148,10 +166,13 @@ def _scan_source(
         if cursor and (int(cursor[0]) != stat.st_ino or stat.st_size < offset):
             db.execute("DELETE FROM usage_events WHERE path=?", (str(path),))
             offset = 0
-        if cursor and stat.st_size == offset and int(cursor[2]) == stat.st_mtime_ns:
+        rescan = backfill and stat.st_mtime >= cutoff
+        if cursor and not rescan and stat.st_size == offset and int(cursor[2]) == stat.st_mtime_ns:
             continue
+        if rescan:
+            offset, app, provider, model = 0, _default_app(source.adapter), None, None
         offset, app, provider, model = _scan_file(
-            db, source.adapter, path, offset, app, provider, model, first_day, local_tz
+            db, source.adapter, path, offset, app, provider, model, first_day
         )
         db.execute(
             """INSERT INTO usage_files(path,adapter,inode,offset,modified_ns,app,provider,model)
@@ -165,9 +186,10 @@ def _scan_source(
 
 def _scan_file(
     db: sqlite3.Connection, adapter: str, path: Path, offset: int, app: str,
-    provider: str | None, model: str | None, first_day: date, local_tz: Any
+    provider: str | None, model: str | None, first_day: date
 ) -> tuple[int, str, str | None, str | None]:
     """Read one JSONL file from offset and index token events only."""
+    first_date = first_day.isoformat()
     with path.open("rb") as stream:
         stream.seek(offset)
         committed_offset = offset
@@ -193,15 +215,16 @@ def _scan_file(
                     model = payload.get("model") or model
                     provider = payload.get("model_provider") or provider
                     continue
-            event = _token_event(adapter, line, app, provider, model, local_tz)
-            if event is None or date.fromisoformat(event[1]) < first_day:
+            event = _token_event(adapter, line, app, provider, model, None)
+            if event is None or event[1] < first_date:
                 continue
             db.execute(
-                """INSERT OR IGNORE INTO usage_events(
+                """INSERT INTO usage_events(
                     path,byte_offset,occurred_at,local_date,app,provider,model,
                     input_tokens,output_tokens,cached_input_tokens,
                     cache_write_input_tokens,reasoning_output_tokens,event_key
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(path,byte_offset) DO UPDATE SET local_date=excluded.local_date""",
                 (str(path), line_offset, *event),
             )
         return committed_offset, app, provider, model
@@ -361,7 +384,7 @@ def _event_rows(db: sqlite3.Connection, first_day: date) -> list[dict[str, Any]]
 
 
 def _cc_switch_rows(
-    first_day: date, local_tz: Any, native_rows: list[dict[str, Any]],
+    first_day: date, last_day: date, native_rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Read unique cc-switch proxy calls, excluding imported/native duplicates."""
     db_path = _env_path("RINQ_CCSWITCH_DB", Path.home() / ".cc-switch" / "cc-switch.db")
@@ -373,14 +396,15 @@ def _cc_switch_rows(
         native_types.add("codex")
     if "Claude Code" in native_apps:
         native_types.add("claude")
-    cutoff = int(datetime.combine(first_day, time.min, local_tz).timestamp())
+    cutoff = int(datetime.combine(first_day, time.min).timestamp())
+    end = int(datetime.combine(last_day + timedelta(days=1), time.min).timestamp())
     try:
         with sqlite3.connect(db_path) as db:
             rows = db.execute(
                 """SELECT created_at,app_type,provider_id,model,input_tokens,output_tokens,
                           cache_read_tokens,cache_creation_tokens,data_source
-                   FROM proxy_request_logs WHERE created_at >= ?""",
-                (cutoff,),
+                   FROM proxy_request_logs WHERE created_at >= ? AND created_at < ?""",
+                (cutoff, end),
             ).fetchall()
     except sqlite3.Error:
         return []
@@ -392,7 +416,7 @@ def _cc_switch_rows(
             continue
         result.append({
             "occurredAt": int(created),
-            "date": datetime.fromtimestamp(created, local_tz).date().isoformat(),
+            "date": datetime.fromtimestamp(created).date().isoformat(),
             "app": labels.get(app_type, f"cc-switch / {app_type}"),
             "provider": provider, "model": model,
             "inputTokens": int(inp or 0), "outputTokens": int(out or 0),
@@ -407,7 +431,7 @@ def _summarize(
     rows: list[dict[str, Any]], sources: Iterable[UsageSource], today: date,
     first_day: date, lookback_days: int
 ) -> dict[str, Any]:
-    """Aggregate normalized events into today, last-7-days, daily, and app views."""
+    """Aggregate recent events into today, configured lookback, daily, and app views."""
     days = [(first_day + timedelta(days=i)).isoformat() for i in range(lookback_days)]
     by_day = {day: _totals() for day in days}
     by_app: dict[str, dict[str, Any]] = {}

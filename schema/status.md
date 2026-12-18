@@ -212,10 +212,12 @@ reads only structured usage metadata; it does not retain prompt text, assistant
 responses, tool arguments, or tool output. Browser and web-app sessions are not
 included.
 
-The response contains today, a rolling week, one daily record per day, an apps
-breakdown, and discovered sources. The counters are inputTokens,
-outputTokens, cachedInputTokens, cacheWriteInputTokens, reasoningOutputTokens,
-totalTokens, and requests.
+The response contains `today`, `week`, `month`, `daily`, `apps`, and `sources`.
+`week`, `daily`, and `apps` use the configured rolling lookback (seven days by
+default). `month` uses `startDate` and `endDate` to report the first day of the
+local calendar month through today, inclusive. The counters are `inputTokens`,
+`outputTokens`, `cachedInputTokens`, `cacheWriteInputTokens`,
+`reasoningOutputTokens`, `totalTokens`, and `requests`.
 
 The default sources are ~/.codex/sessions, ~/.trae/cli/sessions,
 ~/.claude/projects, ~/.zcode/cli/log, ~/.omp/agent/sessions, and

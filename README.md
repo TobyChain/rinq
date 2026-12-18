@@ -25,7 +25,7 @@ Rinq has two independent data paths:
 |---|---|
 | **Quota rings** | Provider windows, spend, and balances use a common `used / total` presentation; each provider is a row with its own ring on the right |
 | **Actionable alerts** | Exhausted, low, or rapidly consumed quota is highlighted at warning, critical, or extreme level; clicking anywhere in the popover dismisses the alert and restores the compact layout |
-| **Local usage** | Daily and rolling-week input/output tokens are aggregated without storing prompts or responses |
+| **Local usage** | Daily, rolling-week, and month-to-date input/output tokens are aggregated without storing prompts or responses |
 | **Daily inspection** | Hovering a day shows its input and output counts in one-decimal K/M/B units |
 | **Apple surfaces** | macOS menu bar, iPhone, iPad, Apple Watch, iOS widget, and watchOS complication share the same ring model |
 | **Provider controls** | Credentials, connection state, per-vendor tracking cancellation, reference totals, and ring order are managed locally |
@@ -73,7 +73,7 @@ The installer copies the runtime to `~/.rinq`, installs `~/.local/bin/rinq`, bui
 Hover to preview the most recent snapshot. Click the icon to pin the popover and refresh. The popover contains:
 
 - **Rings:** usage and limits on the left, remaining quota and reset times on the right. The percentage inside each ring is the share used. Click inside the popover to acknowledge alerts.
-- **Usage:** today, rolling week, per-day input/output, and per-app totals.
+- **Usage:** today, rolling week, current month, per-day input/output, and per-app totals.
 - **Providers:** local credentials, automatic activation, per-vendor tracking cancellation, and drag-to-reorder.
 
 A footer at the bottom of the popover has a **Quit Rinq** button that stops the
@@ -123,7 +123,7 @@ Default locations:
 - OMP / oh-my-pi: `~/.omp/agent/sessions`
 - Pi: `~/.pi/agent/sessions`
 
-Rinq honors `CODEX_HOME`, `TRAE_HOME`, `TRAECLI_HOME`, `CLAUDE_CONFIG_DIR`, `ZCODE_HOME`, OMP's `PI_CODING_AGENT_DIR`, and Pi's `PI_AGENT_DIR`. Use `usage.extraSources` when a supported agent stores JSONL logs elsewhere. The incremental index lives at `~/.rinq/usage.sqlite3`; the default lookback is seven days.
+Rinq honors `CODEX_HOME`, `TRAE_HOME`, `TRAECLI_HOME`, `CLAUDE_CONFIG_DIR`, `ZCODE_HOME`, OMP's `PI_CODING_AGENT_DIR`, and Pi's `PI_AGENT_DIR`. Use `usage.extraSources` when a supported agent stores JSONL logs elsewhere. The incremental index at `~/.rinq/usage.sqlite3` keeps 31 days of counters. The daily chart and per-app totals default to seven days.
 
 ## Agent Hooks
 

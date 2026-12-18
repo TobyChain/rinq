@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 from contextlib import redirect_stderr
@@ -568,7 +569,7 @@ class ConfigEndpointTests(unittest.TestCase):
     def test_usage_endpoint_returns_contract(self) -> None:
         previous = {
             name: os.environ.get(name)
-            for name in ("CODEX_HOME", "TRAE_HOME", "TRAECLI_HOME", "CLAUDE_CONFIG_DIR", "ZCODE_HOME")
+            for name in ("CODEX_HOME", "TRAE_HOME", "TRAECLI_HOME", "CLAUDE_CONFIG_DIR", "ZCODE_HOME", "PI_AGENT_DIR")
         }
         previous_db_path = usage.USAGE_DB_PATH
         isolated_root = tempfile.mkdtemp(prefix="rinq-usage-http-")
@@ -589,6 +590,8 @@ class ConfigEndpointTests(unittest.TestCase):
             self.assertEqual(body["version"], 1)
             self.assertIn("today", body)
             self.assertIn("week", body)
+            self.assertEqual(body["month"]["startDate"], body["today"]["date"][:8] + "01")
+            self.assertEqual(body["month"]["endDate"], body["today"]["date"])
             self.assertIn("daily", body)
             self.assertIn("apps", body)
             self.assertIn("sources", body)
@@ -809,6 +812,43 @@ class UsageTests(unittest.TestCase):
         columns = [row[1] for row in db.execute("PRAGMA table_info(usage_events)")]
         self.assertIn("event_key", columns)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0], 1)
+
+    def test_month_backfills_legacy_index_without_changing_recent_usage(self) -> None:
+        from datetime import datetime
+
+        now = datetime(2026, 9, 18, 12)
+        with tempfile.TemporaryDirectory() as root:
+            db_path = Path(root) / "usage.sqlite3"
+            log = Path(root) / "session.jsonl"
+            entries = [
+                {"type": "message", "id": day, "timestamp": f"{day}T10:00:00",
+                 "message": {"role": "assistant", "usage": {"input": count, "output": 2}}}
+                for day, count in [("2026-08-31", 10), ("2026-09-01", 20), ("2026-09-18", 30),
+                                   ("2026-09-19", 40)]
+            ]
+            log.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+            os.utime(log, (now.timestamp(), now.timestamp()))
+            with patch.object(usage, "USAGE_DB_PATH", db_path), patch.object(
+                usage, "discover_sources", return_value=[usage.UsageSource("pi", Path(root))]
+            ), patch.object(usage, "load_config", return_value={"usage": {"lookbackDays": 7}}):
+                usage.build_usage_summary(now)
+                with sqlite3.connect(db_path) as db:
+                    db.execute("DELETE FROM usage_events WHERE local_date < '2026-09-12'")
+                    db.execute("PRAGMA user_version = 0")
+                result = usage.build_usage_summary(now)
+                repeat = usage.build_usage_summary(now)
+                next_month = usage.build_usage_summary(datetime(2026, 10, 1, 12))
+
+        self.assertEqual(result["month"]["startDate"], "2026-09-01")
+        self.assertEqual(result["month"]["endDate"], "2026-09-18")
+        self.assertEqual(result["month"]["inputTokens"], 50)
+        self.assertEqual(result["month"]["outputTokens"], 4)
+        self.assertEqual(result["month"]["requests"], 2)
+        self.assertEqual(result["week"]["inputTokens"], 30)
+        self.assertEqual(result["apps"][0]["inputTokens"], 30)
+        self.assertEqual(len(result["daily"]), 7)
+        self.assertEqual(repeat["month"], result["month"])
+        self.assertEqual(next_month["month"]["requests"], 0)
 
     def test_claude_code_usage_shape(self) -> None:
         line = json.dumps({
